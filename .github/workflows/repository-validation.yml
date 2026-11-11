@@ -29,3 +29,5 @@ jobs:
 
       - name: Test Buildkite host scope
         run: python3 -m unittest discover -s tests -p test_host_scope.py
+      - name: Test GPU allocation and container policy
+        run: python3 -m unittest discover -s tests -p 'test_gpu_lease.py' -v
