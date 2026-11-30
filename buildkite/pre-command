@@ -2,11 +2,12 @@
 
 set -Eeuo pipefail
 
-# Claim both shared hosts before inspecting or using them. The detached lease
+# Claim only the hosts declared by the hardware preset. Undeclared jobs
+# retain the paired lease for compatibility. The detached lease
 # holder follows the Buildkite bootstrap, so cancellation and crashes release
-# both host locks without relying on a post-command hook.
-/usr/local/sbin/vllm-router-rocm-acquire-cluster-lease
+# the requested host locks without relying on a post-command hook.
+/usr/local/sbin/vllm-router-rocm-acquire-cluster-lease "${ROCM_CI_HOST_SCOPE-pair}"
 
-# Revalidate the coordinator/worker pair before every assigned job. Keeping
-# this at job scope lets the agent remain connected while SMG owns either host.
-exec /usr/local/sbin/vllm-router-rocm-wait-ready
+# Revalidate only the leased hosts before every assigned job. Keeping
+# this at job scope lets the agent remain connected while SMG owns the requested hosts.
+exec /usr/local/sbin/vllm-router-rocm-wait-ready "${ROCM_CI_HOST_SCOPE-pair}"

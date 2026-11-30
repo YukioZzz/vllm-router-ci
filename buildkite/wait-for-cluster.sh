@@ -2,8 +2,14 @@
 
 set -Eeuo pipefail
 
+readonly HOST_SCOPE=${1-pair}
+case "${HOST_SCOPE}" in
+  single|pair) ;;
+  *) echo "ERROR: host scope must be single or pair" >&2; exit 2 ;;
+esac
+
 # Keep these values fixed rather than accepting job-controlled environment
-# overrides. This script runs after the global Buildkite hook has claimed both
+# overrides. This script runs after the global Buildkite hook has claimed the requested
 # shared hosts for the assigned job.
 readonly PREFLIGHT_PATH=/usr/local/sbin/vllm-router-rocm-preflight
 readonly IMAGE_ENSURE_PATH=/usr/local/sbin/vllm-router-rocm-ensure-image
@@ -21,9 +27,9 @@ if [[ ! -x "${PREFLIGHT_PATH}" ]]; then
 fi
 
 # A missing digest cannot become ready through repeated image inspection. Pull
-# the fixed reference on both hosts once, before entering the hardware retry
+# the fixed reference on the leased hosts once, before entering the hardware retry
 # loop. The helper serializes concurrent boot/per-job invocations.
-"${IMAGE_ENSURE_PATH}"
+"${IMAGE_ENSURE_PATH}" "${HOST_SCOPE}"
 
 deadline=$((SECONDS + READINESS_TIMEOUT_SECONDS))
 attempt=1
@@ -32,7 +38,7 @@ while (( SECONDS < deadline )); do
   echo "MI300X cluster readiness attempt ${attempt}"
   if timeout --signal=TERM --kill-after=5s \
     "${PREFLIGHT_ATTEMPT_TIMEOUT_SECONDS}s" \
-    "${PREFLIGHT_PATH}"; then
+    "${PREFLIGHT_PATH}" "${HOST_SCOPE}"; then
     echo "MI300X cluster is ready for Buildkite work"
     exit 0
   fi

@@ -2,6 +2,12 @@
 
 set -Eeuo pipefail
 
+readonly HOST_SCOPE=${1-pair}
+case "${HOST_SCOPE}" in
+  single|pair) ;;
+  *) echo "ERROR: host scope must be single or pair" >&2; exit 2 ;;
+esac
+
 # This is a privileged, dedicated agent. Keep the preflight targets fixed so a
 # Buildkite job cannot redirect its SSH or filesystem checks with environment
 # variables before the global pre-command hook runs.
@@ -12,8 +18,13 @@ readonly HF_CACHE_DIR=/var/lib/buildkite-agent/.cache/huggingface
 readonly BUILDS_PATH=/var/lib/buildkite-agent/builds
 readonly PLUGINS_PATH=/var/lib/buildkite-agent/plugins
 readonly GRUB_OVERRIDE_PATH=/etc/default/grub.d/99-vllm-router-kernel.cfg
-readonly -a REQUIRED_DKMS_MODULES=(amdgpu ionic mlnx-ofed-kernel)
-readonly -a REQUIRED_LOADED_MODULES=(amdgpu mlx5_ib)
+REQUIRED_DKMS_MODULES=(amdgpu)
+REQUIRED_LOADED_MODULES=(amdgpu)
+if [[ ${HOST_SCOPE} == pair ]]; then
+  REQUIRED_DKMS_MODULES+=(ionic mlnx-ofed-kernel)
+  REQUIRED_LOADED_MODULES+=(mlx5_ib)
+fi
+readonly -a REQUIRED_DKMS_MODULES REQUIRED_LOADED_MODULES
 
 fail() {
   echo "ERROR: $*" >&2
@@ -99,11 +110,21 @@ check_loaded_modules coordinator "$(cat /proc/modules)"
 
 [[ $(gpu_count) -eq 8 ]] || fail "coordinator does not expose eight GPUs"
 check_gpu_idle coordinator "$(rocm-smi --showmemuse --csv 2>/dev/null)"
-[[ $(rdma_count) -eq 8 ]] || fail "coordinator does not expose eight mlx5 HCAs"
 docker info >/dev/null
 docker image inspect "${ROCM_VLLM_IMAGE}" >/dev/null
 [[ -d "${HF_CACHE_DIR}/hub/models--Qwen--Qwen3-0.6B" ]] || fail "coordinator model cache is missing"
 
+for writable_path in "${BUILDS_PATH}" "${PLUGINS_PATH}"; do
+  [[ -d ${writable_path} && -w ${writable_path} ]] \
+    || fail "Buildkite path is not writable: ${writable_path}"
+done
+
+if [[ ${HOST_SCOPE} == single ]]; then
+  echo "MI300X coordinator preflight passed"
+  exit 0
+fi
+
+[[ $(rdma_count) -eq 8 ]] || fail "coordinator does not expose eight mlx5 HCAs"
 ssh -o BatchMode=yes "${WORKER_SSH_HOST}" true
 worker_kernel=$(ssh "${WORKER_SSH_HOST}" uname -r)
 [[ ${worker_kernel} == "${EXPECTED_KERNEL}" ]] \
@@ -129,11 +150,6 @@ check_gpu_idle worker "$(ssh "${WORKER_SSH_HOST}" rocm-smi --showmemuse --csv 2>
 ssh "${WORKER_SSH_HOST}" docker info >/dev/null
 ssh "${WORKER_SSH_HOST}" docker image inspect "${ROCM_VLLM_IMAGE}" >/dev/null
 ssh "${WORKER_SSH_HOST}" test -d "${HF_CACHE_DIR}/hub/models--Qwen--Qwen3-0.6B"
-
-for writable_path in "${BUILDS_PATH}" "${PLUGINS_PATH}"; do
-  [[ -d ${writable_path} && -w ${writable_path} ]] \
-    || fail "Buildkite path is not writable: ${writable_path}"
-done
 
 for rail in {0..7}; do
   rdma_device="mlx5_${rail}"

@@ -123,3 +123,29 @@ Do not move the production pair to a new kernel merely because a DKMS update
 completed. Validate the candidate kernel on a drained host, including amdgpu,
 PeerDirect, all HCAs, GPU-memory RDMA, XGMI, and both live MoRI RDMA modes. Keep
 the known-good kernel installed so rollback remains possible.
+
+## Buildkite host scope
+
+The hardware preset in the Router pipeline declares `ROCM_CI_HOST_SCOPE`:
+
+- `single`: acquire the coordinator lock; restore/check only its image, GPU
+  readiness and local prerequisites. No worker SSH or RDMA fabric checks.
+- `pair` (also the default when unset): retain the coordinator/worker lease,
+  image checks and full RoCE preflight. Use this for cross-host RDMA jobs.
+
+An empty or unknown value fails before acquisition. Targets, lock paths and
+budgets remain fixed; both modes follow the Buildkite bootstrap lifetime.
+Single-host mode still reserves the entire coordinator, not individual GPUs.
+The scope is a cooperative resource declaration, not a security boundary.
+
+Deploy the hook and all readiness/lease helpers together using the existing
+staging procedure, then enable the Router preset declarations. With old pipeline
+YAML the new hook retains paired behavior; old hooks ignore the new declaration
+and continue reserving both hosts. Stage only in a coordinated idle window.
+This change does not add fairness or priority for pending paired jobs.
+
+CPU regression checks (Linux, no GPU or production locks):
+
+```bash
+python3 -m unittest discover -s tests -p test_host_scope.py
+```

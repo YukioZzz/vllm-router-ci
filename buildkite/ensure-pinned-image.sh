@@ -2,6 +2,12 @@
 
 set -Eeuo pipefail
 
+readonly HOST_SCOPE=${1-pair}
+case "${HOST_SCOPE}" in
+  single|pair) ;;
+  *) echo "ERROR: host scope must be single or pair" >&2; exit 2 ;;
+esac
+
 # Keep the image and worker fixed: this script runs before job-controlled
 # environment variables may be trusted on the dedicated coordinator.
 readonly WORKER_SSH_HOST=vllm-router-rocm-worker
@@ -54,6 +60,11 @@ ensure_worker_image() {
     docker image inspect "${ROCM_VLLM_IMAGE}" >/dev/null
   echo "Pinned ROCm image restored on worker"
 }
+
+if [[ ${HOST_SCOPE} == single ]]; then
+  ensure_coordinator_image
+  exit 0
+fi
 
 ensure_coordinator_image &
 coordinator_pid=$!
