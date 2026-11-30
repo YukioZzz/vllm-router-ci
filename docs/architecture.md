@@ -23,8 +23,10 @@ The coordinator service waits only for network and Docker before connecting.
 Hardware ownership and readiness are job-scoped because the two hosts are also
 SMG GitHub Actions runners:
 
-1. SMG's job-start hook claims the local host lock before cleanup or GPU use and
-   retains it for the lifetime of that job's `Runner.Worker`.
+1. The deployed SMG preclaim service takes the local host lock before starting
+   `Runner.Listener --once`; its job-start hook verifies the same lease. It
+   retains ownership through cleanup/recovery. The bootstrap hook in this
+   repository is a separate fresh-host implementation, not its upgrade path.
 2. Router's global Buildkite `pre-command` hook atomically claims both host
    locks for the lifetime of the Buildkite bootstrap.
 3. After ownership is established, Router restores the exact image digest and

@@ -35,7 +35,7 @@ sudo ./shared/stage-host-coordination.sh --initialize-smg-hooks
 The bootstrap refuses existing hook files or runner hook settings before writing
 anything. It is not a shared-GPU rollout or upgrade command.
 
-The SMG job-start hook holds a host-local `flock` for the lifetime of its
+This fresh-host SMG job-start hook holds a host-local `flock` for the lifetime of its
 `Runner.Worker`. Router's global pre-command hook atomically claims the
 coordinator and worker locks for the lifetime of its Buildkite bootstrap. If
 either SMG runner is busy, Router waits without touching its containers; if

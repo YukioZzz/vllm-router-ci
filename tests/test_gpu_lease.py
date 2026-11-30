@@ -25,6 +25,16 @@ from gpu_lease import (
 from container_policy import buildkite_env, github_input
 
 
+# Optional operator qualification against a snapshot of the deployed holder.
+# It must support --lock-path; all probes use temporary locks and fake telemetry.
+EXCLUSIVE_HOLDER = Path(
+    os.environ.get(
+        "AMD_CI_TEST_EXCLUSIVE_HOLDER",
+        str(Path(__file__).resolve().parents[1] / "shared/hold-host-lease.sh"),
+    )
+).resolve()
+
+
 class LeaseTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -77,8 +87,8 @@ class LeaseTest(unittest.TestCase):
             os.close(fd)
         self.acquire(4)
 
-    def test_existing_smg_holder_and_shared_pool_exclude_each_other(self):
-        script = Path(__file__).resolve().parents[1] / "shared/hold-host-lease.sh"
+    def test_exclusive_holder_and_shared_pool_exclude_each_other(self):
+        script = EXCLUSIVE_HOLDER
         ready = self.root / "smg.ready"
         args = [
             "bash",
@@ -303,12 +313,12 @@ class LeaseTest(unittest.TestCase):
                     },
                 )
 
-    def test_legacy_holder_rejects_quarantine(self):
+    def test_exclusive_holder_rejects_quarantine(self):
         lease = self.acquire(1)
         lease.release(False)
         ready = self.root / "ready"
-        script = Path(__file__).resolve().parents[1] / "shared/hold-host-lease.sh"
-        result = subprocess.run(
+        script = EXCLUSIVE_HOLDER
+        holder = subprocess.Popen(
             [
                 "bash",
                 str(script),
@@ -319,11 +329,30 @@ class LeaseTest(unittest.TestCase):
                 str(ready),
                 "0",
             ],
-            timeout=5,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
         )
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(ready.read_text().strip(), "quarantined")
-        remote = script.with_name("hold-remote-lease.sh")
+        try:
+            deadline = time.monotonic() + 5
+            while (
+                not ready.exists()
+                and holder.poll() is None
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.05)
+            self.assertTrue(ready.exists(), "holder did not report admission status")
+            self.assertEqual(ready.read_text().strip(), "quarantined")
+            self.assertEqual(holder.wait(timeout=5), 1)
+        finally:
+            if holder.poll() is None:
+                holder.terminate()
+            holder.communicate(timeout=5)
+
+    def test_repository_remote_holder_rejects_quarantine(self):
+        lease = self.acquire(1)
+        lease.release(False)
+        remote = Path(__file__).resolve().parents[1] / "shared/hold-remote-lease.sh"
         result = subprocess.run(
             ["bash", str(remote), "--lock-path", self.config["host_lock"]],
             capture_output=True,

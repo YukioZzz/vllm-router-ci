@@ -51,6 +51,19 @@ disabled and coordinate a separate compatibility change with its owner; do not
 overwrite it or bypass quarantine checks. Coexistence preserves mutual exclusion,
 not identical queue latency: jobs still contend for the same physical GPUs.
 
+**Deployed preclaim is not yet qualified.** The 2026-11-30 MI300 snapshot
+acquires the exclusive host lock before starting `Runner.Listener --once`;
+its job-start hook verifies that lease rather than acquiring another one.
+Its holder does not check shared claims. Normal flock exclusion works, but
+shared cleanup failure or supervisor SIGKILL can leave claims after releasing
+the lock, which that holder ignores. Keep shared admission disabled on these
+hosts. The repository holder tests do not establish deployed compatibility.
+
+Do not replace that holder with this repository's bootstrap script: the deployed
+lifecycle also owns recovery and verifies installed helper identity. A separate,
+owner-coordinated change must preserve those contracts and reject claims before
+starting the listener. This PR does not install that change.
+
 1. Arrange an idle rollout window without stopping other jobs. Inspect installed
    admission: some SMG
    deployments use a separate rollout package. **Every exclusive path must
@@ -102,10 +115,13 @@ remove owned networks if cancellation interrupts the hook's normal cleanup.
 
 Jobs supply an image and `AMD_CI_GPU_COUNT`, without Docker options, ports or
 user mounts. Inventory supplies `/models`. Docker actions and service containers
-are rejected on this lane. An unassigned listener stops after 15 minutes. SMG
-admission requires the entire lease plus cleanup to fit outside the existing
+are rejected on this lane. An unassigned listener stops after 15 minutes.
+Dedicated runner admission requires the entire lease plus cleanup to fit outside the existing
 05:00–06:30 UTC Router reservation. Waiting listeners can reserve idle capacity;
-a queue-aware dispatcher is outside this change.
+a queue-aware dispatcher is outside this change. This is not the deployed
+mixed SMG runner's calendar policy: that lifecycle also applies workload bounds
+and Sunday PD deferral. Do not reuse mixed/PD/benchmark labels on this dedicated
+functional runner or substitute it for the existing preclaim service.
 
 ## Qualification, quarantine and rollback
 
@@ -146,3 +162,15 @@ python3 -m unittest discover -s tests -p test_container_clients.py -v
 
 These tests execute the unmodified clients with a stub Docker CLI; they still
 do not replace the live concurrent-container canary.
+
+To check a deployed exclusive holder without touching production admission,
+copy its source read-only and run the two holder contract tests on Linux:
+
+```bash
+AMD_CI_TEST_EXCLUSIVE_HOLDER=/absolute/snapshot/amd-ci-hold-host-lease \
+  python3 -m unittest discover -s tests -p test_gpu_lease.py -k test_exclusive_holder -v
+```
+
+The holder must support `--lock-path`; these tests use temporary paths and do
+not start its runner/recovery service. A passing result covers mutual exclusion
+and claim rejection only, not the full deployed lifecycle or GPU cleanup.
