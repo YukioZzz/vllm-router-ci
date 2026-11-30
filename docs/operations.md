@@ -19,6 +19,12 @@
 
 ## Coordinator readiness and activation
 
+For existing SMG installations, a Router-only update must not run
+`shared/stage-host-coordination.sh` or change SMG runner registrations, labels,
+`.env`, hooks or services. Verify lock compatibility first; use the Buildkite
+staging entry point only in a coordinated idle window. The initial-setup recipe
+below applies only to fresh hosts, not upgrades.
+
 These two MI300X hosts are also SMG GitHub Actions runners. Before enabling
 Router, stage the shared host lease on **both** machines:
 
