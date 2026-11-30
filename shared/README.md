@@ -39,7 +39,20 @@ performance measurements are outside this change.
 
 ## Operator setup
 
-1. Drain the host. Reconcile installed admission with this source: some SMG
+Existing SMG runners are not migration targets. Preserve their registration,
+labels, `.env`, services and job hooks; never run `stage-host-coordination.sh`
+as a shared-GPU deployment step. That command is fresh-host bootstrap only.
+The shared runner entry point rejects the existing SMG root (including symlink
+aliases and subdirectories) and inherited job hooks or hook settings in `.env`.
+
+Before enabling shared jobs, verify the installed SMG admission uses the same
+host lock and rejects quarantined claims. If it does not, keep shared admission
+disabled and coordinate a separate compatibility change with its owner; do not
+overwrite it or bypass quarantine checks. Coexistence preserves mutual exclusion,
+not identical queue latency: jobs still contend for the same physical GPUs.
+
+1. Arrange an idle rollout window without stopping other jobs. Inspect installed
+   admission: some SMG
    deployments use a separate rollout package. **Every exclusive path must
    reject remaining `*.claim` files after obtaining the host lock**, as the
    holder scripts here do. Updating this repo does not update that package.

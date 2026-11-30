@@ -25,12 +25,15 @@ For existing SMG installations, a Router-only update must not run
 staging entry point only in a coordinated idle window. The initial-setup recipe
 below applies only to fresh hosts, not upgrades.
 
-These two MI300X hosts are also SMG GitHub Actions runners. Before enabling
-Router, stage the shared host lease on **both** machines:
+For fresh hosts with no configured SMG hooks only, initialize coordination on
+**both** machines:
 
 ```bash
-sudo ./shared/stage-host-coordination.sh
+sudo ./shared/stage-host-coordination.sh --initialize-smg-hooks
 ```
+
+The bootstrap refuses existing hook files or runner hook settings before writing
+anything. It is not a shared-GPU rollout or upgrade command.
 
 The SMG job-start hook holds a host-local `flock` for the lifetime of its
 `Runner.Worker`. Router's global pre-command hook atomically claims the

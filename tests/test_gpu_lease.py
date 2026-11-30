@@ -77,6 +77,46 @@ class LeaseTest(unittest.TestCase):
             os.close(fd)
         self.acquire(4)
 
+    def test_existing_smg_holder_and_shared_pool_exclude_each_other(self):
+        script = Path(__file__).resolve().parents[1] / "shared/hold-host-lease.sh"
+        ready = self.root / "smg.ready"
+        args = [
+            "bash",
+            str(script),
+            "--lock-path",
+            self.config["host_lock"],
+            str(os.getpid()),
+            start_time(os.getpid()),
+            str(ready),
+            "0",
+        ]
+        holder = subprocess.Popen(args)
+        try:
+            deadline = time.monotonic() + 5
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(ready.exists())
+            self.assertEqual(ready.read_text().strip(), "acquired")
+            self.assertIsNone(self.pool.acquire(1))
+        finally:
+            holder.terminate()
+            holder.wait(timeout=5)
+        # The shell's current sleep may retain its inherited flock briefly.
+        deadline = time.monotonic() + 5
+        fd = None
+        while fd is None and time.monotonic() < deadline:
+            fd = lock(self.config["host_lock"], fcntl.LOCK_EX)
+            if fd is None:
+                time.sleep(0.05)
+        self.assertIsNotNone(fd)
+        os.close(fd)
+        ready.unlink()
+        shared = self.acquire(1)
+        result = subprocess.run(args, timeout=5)
+        self.assertEqual(result.returncode, 75)
+        self.assertEqual(ready.read_text().strip(), "busy")
+        shared.release(True)
+
     def test_partial_allocation_rollback(self):
         first = self.acquire(3)
         self.assertIsNone(self.pool.acquire(2))
