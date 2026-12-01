@@ -2,10 +2,10 @@
 
 set -Eeuo pipefail
 
-readonly HOST_SCOPE=${1-pair}
-case "${HOST_SCOPE}" in
-  single|pair) ;;
-  *) echo "ERROR: host scope must be single or pair" >&2; exit 2 ;;
+readonly NODES=${1-2}
+case "${NODES}" in
+  1|2) ;;
+  *) echo "ERROR: node count must be 1 or 2" >&2; exit 2 ;;
 esac
 
 # This is a privileged, dedicated agent. Keep the preflight targets fixed so a
@@ -20,7 +20,7 @@ readonly PLUGINS_PATH=/var/lib/buildkite-agent/plugins
 readonly GRUB_OVERRIDE_PATH=/etc/default/grub.d/99-vllm-router-kernel.cfg
 REQUIRED_DKMS_MODULES=(amdgpu)
 REQUIRED_LOADED_MODULES=(amdgpu)
-if [[ ${HOST_SCOPE} == pair ]]; then
+if [[ ${NODES} == 2 ]]; then
   REQUIRED_DKMS_MODULES+=(ionic mlnx-ofed-kernel)
   REQUIRED_LOADED_MODULES+=(mlx5_ib)
 fi
@@ -119,7 +119,7 @@ for writable_path in "${BUILDS_PATH}" "${PLUGINS_PATH}"; do
     || fail "Buildkite path is not writable: ${writable_path}"
 done
 
-if [[ ${HOST_SCOPE} == single ]]; then
+if [[ ${NODES} == 1 ]]; then
   echo "MI300X coordinator preflight passed"
   exit 0
 fi

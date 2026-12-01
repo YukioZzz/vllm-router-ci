@@ -82,7 +82,7 @@ class HostScopeTest(unittest.TestCase):
         return owner, holder, local, ready
 
     def test_single_never_contacts_worker_and_releases_on_owner_exit(self):
-        owner, holder, local, ready = self.holder(["single"])
+        owner, holder, local, ready = self.holder(["1"])
         self.wait_for(lambda: ready.exists())
         self.assertEqual(ready.read_text().strip(), "acquired")
         self.assertFalse(self.free(local))
@@ -110,7 +110,7 @@ class HostScopeTest(unittest.TestCase):
 
     def test_lost_worker_lease_terminates_pair_owner(self):
         self.script("ssh", "echo acquired; sleep 0.2")
-        owner, holder, local, ready = self.holder(["pair"])
+        owner, holder, local, ready = self.holder(["2"])
         self.assertEqual(holder.wait(timeout=5), 1)
         owner.wait(timeout=5)
         self.assertEqual(ready.read_text().strip(), "lease-lost")
@@ -118,7 +118,7 @@ class HostScopeTest(unittest.TestCase):
 
     def test_busy_worker_does_not_retain_local_lock(self):
         self.script("ssh", f"echo contacted >> {self.log}; echo busy; exit 75")
-        _, holder, local, ready = self.holder(["pair"])
+        _, holder, local, ready = self.holder(["2"])
         self.wait_for(self.log.exists)
         self.wait_for(lambda: self.free(local))
         self.assertFalse(ready.exists())
@@ -132,7 +132,8 @@ class HostScopeTest(unittest.TestCase):
             "ensure-pinned-image.sh",
         ):
             with self.subTest(name=name):
-                self.assertEqual(self.run_script(self.copy(name), "").returncode, 2)
+                for value in ("", "single", "pair", "0", "3"):
+                    self.assertEqual(self.run_script(self.copy(name), value).returncode, 2)
         _, holder, _, ready = self.holder(["invalid"])
         self.assertEqual(holder.wait(timeout=5), 2)
         self.assertFalse(ready.exists())
@@ -155,14 +156,17 @@ class HostScopeTest(unittest.TestCase):
                 ("/usr/local/sbin/vllm-router-rocm-wait-ready", wait),
             ],
         )
-        for scope in ("single", "pair"):
-            self.env["ROCM_CI_HOST_SCOPE"] = scope
+        for scope in (None, "1", "2"):
+            if scope is None:
+                self.env.pop("AMD_CI_NODES", None)
+            else:
+                self.env["AMD_CI_NODES"] = scope
             self.assertEqual(self.run_script(hook).returncode, 0)
         self.assertEqual(
             self.log.read_text().splitlines(),
             [
                 f"{phase}:{scope}"
-                for scope in ("single", "pair")
+                for scope in ("2", "1", "2")
                 for phase in ("acquire", "ensure", "preflight")
             ],
         )
@@ -177,7 +181,7 @@ class HostScopeTest(unittest.TestCase):
                 ("/usr/local/sbin/vllm-router-rocm-wait-ready", readiness),
             ],
         )
-        self.env["ROCM_CI_HOST_SCOPE"] = "single"
+        self.env["AMD_CI_NODES"] = "1"
         self.assertEqual(self.run_script(hook).returncode, 75)
         self.assertFalse(self.log.exists())
 
@@ -192,7 +196,7 @@ class HostScopeTest(unittest.TestCase):
                 )
             ],
         )
-        self.assertEqual(self.run_script(path, "single").returncode, 0)
+        self.assertEqual(self.run_script(path, "1").returncode, 0)
         self.assertNotIn("ssh", self.log.read_text())
 
     def test_single_preflight_requires_local_gpu_but_not_worker_or_rdma(self):
@@ -225,14 +229,14 @@ class HostScopeTest(unittest.TestCase):
                 ("/var/lib/buildkite-agent/plugins", self.directory),
             ],
         )
-        result = self.run_script(path, "single")
+        result = self.run_script(path, "1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.log.exists())
         self.script(
             "rocm-smi",
             "if [[ $1 == -l ]]; then printf 'GPU[%s]\\n' {0..7}; else echo card0,90; fi",
         )
-        self.assertNotEqual(self.run_script(path, "single").returncode, 0)
+        self.assertNotEqual(self.run_script(path, "1").returncode, 0)
 
 
 if __name__ == "__main__":

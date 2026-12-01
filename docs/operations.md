@@ -130,27 +130,36 @@ completed. Validate the candidate kernel on a drained host, including amdgpu,
 PeerDirect, all HCAs, GPU-memory RDMA, XGMI, and both live MoRI RDMA modes. Keep
 the known-good kernel installed so rollback remains possible.
 
-## Buildkite host scope
+## Buildkite job resources
 
-The hardware preset in the Router pipeline declares `ROCM_CI_HOST_SCOPE`:
+Router jobs declare `resources: {nodes: 1, gpus_per_node: 2}`. The uploader
+passes the node count as `AMD_CI_NODES`; test authors do not set this environment
+variable. The exclusive hook and helpers accept numeric node counts:
 
-- `single`: acquire the coordinator lock; restore/check only its image, GPU
-  readiness and local prerequisites. No worker SSH or RDMA fabric checks.
-- `pair` (also the default when unset): retain the coordinator/worker lease,
-  image checks and full RoCE preflight. Use this for cross-host RDMA jobs.
+- `1`: lock/check the coordinator only; no worker SSH or RDMA readiness check.
+- `2`: lock/check both hosts, including the RDMA fabric.
+- No declaration/argument: retain the original two-host exclusive behavior.
 
-An empty or unknown value fails before acquisition. Targets, lock paths and
-budgets remain fixed; both modes follow the Buildkite bootstrap lifetime.
-Single-host mode still reserves the entire coordinator, not individual GPUs.
-The scope is a cooperative resource declaration, not a security boundary.
+Empty, nonnumeric and unsupported counts fail before allocation. This stage
+still locks entire hosts; GPU counts become allocation requests only when the
+separate shared admission path is enabled. No fairness queue is introduced.
 
-Deploy the hook and all readiness/lease helpers together using the existing
-staging procedure, then enable the Router preset declarations. With old pipeline
-YAML the new hook retains paired behavior; old hooks ignore the new declaration
-and continue reserving both hosts. Stage only in a coordinated idle window.
-This change does not add fairness or priority for pending paired jobs.
+The earlier unmerged `single/pair` declaration is removed. Read-only inspection
+found it in the installed Router hook/helper chain, but not in upstream job
+YAML, host/service configuration or active process overrides. Historical manual
+qualification invocations are not a maintained consumer interface.
 
-CPU regression checks (Linux, no GPU or production locks):
+Upgrade the hook and all five Router helpers as one compatible set. Quiesce only
+Router admission and wait for its bootstraps to exit; use the real host leases
+and preserve their inodes. Do not mix the old string-argument hook with new
+numeric helpers. Back up and roll back the whole set on failure. Preserve SMG
+services, preclaims, recovery and configuration. No deployment is performed by
+this source change. Old undeclared YAML remains two-host exclusive; deploy the
+numeric hook before relying on single-host admission. Client PRs may merge
+independently with sharing disabled; older hooks ignore AMD_CI_NODES and
+continue reserving both hosts.
+
+CPU regression checks (Linux, temporary locks and mocked hardware):
 
 ```bash
 python3 -m unittest discover -s tests -p test_host_scope.py

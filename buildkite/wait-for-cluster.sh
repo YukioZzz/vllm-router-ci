@@ -2,10 +2,10 @@
 
 set -Eeuo pipefail
 
-readonly HOST_SCOPE=${1-pair}
-case "${HOST_SCOPE}" in
-  single|pair) ;;
-  *) echo "ERROR: host scope must be single or pair" >&2; exit 2 ;;
+readonly NODES=${1-2}
+case "${NODES}" in
+  1|2) ;;
+  *) echo "ERROR: node count must be 1 or 2" >&2; exit 2 ;;
 esac
 
 # Keep these values fixed rather than accepting job-controlled environment
@@ -29,7 +29,7 @@ fi
 # A missing digest cannot become ready through repeated image inspection. Pull
 # the fixed reference on the leased hosts once, before entering the hardware retry
 # loop. The helper serializes concurrent boot/per-job invocations.
-"${IMAGE_ENSURE_PATH}" "${HOST_SCOPE}"
+"${IMAGE_ENSURE_PATH}" "${NODES}"
 
 deadline=$((SECONDS + READINESS_TIMEOUT_SECONDS))
 attempt=1
@@ -38,7 +38,7 @@ while (( SECONDS < deadline )); do
   echo "MI300X cluster readiness attempt ${attempt}"
   if timeout --signal=TERM --kill-after=5s \
     "${PREFLIGHT_ATTEMPT_TIMEOUT_SECONDS}s" \
-    "${PREFLIGHT_PATH}" "${HOST_SCOPE}"; then
+    "${PREFLIGHT_PATH}" "${NODES}"; then
     echo "MI300X cluster is ready for Buildkite work"
     exit 0
   fi

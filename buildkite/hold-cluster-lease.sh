@@ -8,17 +8,17 @@ readonly REMOTE_HOLDER_PATH=/usr/local/sbin/amd-ci-hold-remote-lease
 readonly RETRY_SECONDS=10
 
 if [[ $# -lt 3 || $# -gt 4 ]]; then
-  echo "usage: $0 OWNER_PID OWNER_STARTTIME READY_PATH [single|pair]" >&2
+  echo "usage: $0 OWNER_PID OWNER_STARTTIME READY_PATH [1|2]" >&2
   exit 2
 fi
 
 readonly OWNER_PID=$1
 readonly OWNER_STARTTIME=$2
 readonly READY_PATH=$3
-readonly HOST_SCOPE=${4-pair}
-case "${HOST_SCOPE}" in
-  single|pair) ;;
-  *) echo "ERROR: host scope must be single or pair" >&2; exit 2 ;;
+readonly NODES=${4-2}
+case "${NODES}" in
+  1|2) ;;
+  *) echo "ERROR: node count must be 1 or 2" >&2; exit 2 ;;
 esac
 
 [[ ${OWNER_PID} =~ ^[1-9][0-9]*$ ]] || exit 2
@@ -82,7 +82,7 @@ while process_matches; do
     continue
   fi
 
-  if [[ ${HOST_SCOPE} == single ]]; then
+  if [[ ${NODES} == 1 ]]; then
     process_matches || { write_status owner-gone; exit 1; }
     write_status acquired
     while process_matches; do sleep 2; done

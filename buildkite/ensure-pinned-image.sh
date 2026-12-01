@@ -2,10 +2,10 @@
 
 set -Eeuo pipefail
 
-readonly HOST_SCOPE=${1-pair}
-case "${HOST_SCOPE}" in
-  single|pair) ;;
-  *) echo "ERROR: host scope must be single or pair" >&2; exit 2 ;;
+readonly NODES=${1-2}
+case "${NODES}" in
+  1|2) ;;
+  *) echo "ERROR: node count must be 1 or 2" >&2; exit 2 ;;
 esac
 
 # Keep the image and worker fixed: this script runs before job-controlled
@@ -61,7 +61,7 @@ ensure_worker_image() {
   echo "Pinned ROCm image restored on worker"
 }
 
-if [[ ${HOST_SCOPE} == single ]]; then
+if [[ ${NODES} == 1 ]]; then
   ensure_coordinator_image
   exit 0
 fi
