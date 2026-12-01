@@ -37,6 +37,19 @@ reaper. This is cooperative scheduling for trusted CI, not a security boundary
 against jobs with Docker access. Fair queueing, multi-node sharing and shared
 performance measurements are outside this change.
 
+## Upgrade compatibility
+
+Merge host-scope support first. Existing callers keep the same exclusive lock,
+CLI and `single`/`pair` meanings; omitted scope still means `pair`. Shared jobs
+use a separate queue or registration, so upgrading the code does not opt existing
+jobs into sharing. GPU counts come from callers and the inventory, not test names.
+
+Mixed holder versions are not sufficient for shared admission: every exclusive
+entry point must reject shared claims before any shared caller is enabled.
+Disabling shared callers is safe; reverting holders to the host-scope-only version
+requires draining shared work and resolving all claims first. Keep claim guards
+until then, including on independently deployed SMG admission.
+
 ## Operator setup
 
 Existing SMG runners are not migration targets. Preserve their registration,
