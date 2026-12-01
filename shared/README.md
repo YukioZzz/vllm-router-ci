@@ -50,6 +50,29 @@ Disabling shared callers is safe; reverting holders to the host-scope-only versi
 requires draining shared work and resolving all claims first. Keep claim guards
 until then, including on independently deployed SMG admission.
 
+## Independent rollout stages
+
+1. Deploy host-scope support (#12) without changing SMG. Old Router callers keep
+   paired admission; the scope-declaring Router change can merge independently.
+2. Qualify the compatibility patch against each host's **active service source**,
+   not an old directory still on disk. Use the package's native systemd/memory
+   probe and retain exact-source receipts. Preserve terminal recovery records.
+3. Install shared infrastructure in an inactive versioned directory first.
+   Wire shared admission only after those host prerequisites pass.
+   Do not create/activate shared runner services or change consumer flags during
+   this stage. Existing exclusive callers keep their current interfaces.
+4. Router and SMG may merge and enable independently. Keep `ROCM_SHARED_GPUS=0`
+   and `SMG_AMD_SHARED_GPUS=false` until each consumer is separately qualified.
+   A consumer rollback disables its flag; it does not remove host claim guards.
+
+Back up the exact installed files/configuration before each stage and record
+source hashes, receipts and post-checks. For a live Router-only upgrade, update
+its lease/readiness helpers before the hook, under the real host leases and with
+no active Buildkite bootstrap; preserve SSH configuration, lock inodes and SMG
+services. Do not use fresh-host bootstrap as an upgrade command. If the active
+SMG service differs from the qualified source or is already failed, investigate
+that state before switching it; an old candidate's receipt is not sufficient.
+
 ## Operator setup
 
 Existing SMG runners are not migration targets. Preserve their registration,
@@ -75,7 +98,8 @@ hosts. The repository holder tests do not establish deployed compatibility.
 Do not replace that holder with this repository's bootstrap script: the deployed
 lifecycle also owns recovery and verifies installed helper identity. A separate,
 owner-coordinated change must preserve those contracts and reject claims before
-starting the listener. This PR does not install that change.
+starting the listener. The offline [compatibility patch](compat/README.md) covers the inspected holder;
+it is not installed, and the patched package still needs its own qualification.
 
 1. Arrange an idle rollout window without stopping other jobs. Inspect installed
    admission: some SMG

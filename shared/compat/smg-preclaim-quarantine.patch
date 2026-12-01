@@ -1,0 +1,44 @@
+--- a/amd-ci-hold-host-lease
++++ b/amd-ci-hold-host-lease
+@@ -131,6 +131,15 @@
+   exit 1
+ }
+ 
++# Shared supervisors may release flock while retaining claims after failed
++# cleanup or SIGKILL. Inspect under the same exclusive lease, before admission.
++# These claims belong to another owner: never recover or remove them here.
++if compgen -G "${lock_path}.claims/*.claim" >/dev/null; then
++  lease_log shared-quarantined
++  write_status quarantined
++  exit 1
++fi
++
+ write_status acquired
+ 
+ while process_matches; do
+--- a/linux_boundary.py
++++ b/linux_boundary.py
+@@ -367,6 +367,11 @@
+         held_seen = False
+         identity = Path(str(ready) + ".holder-pid")
+         while time.monotonic() < until:
++            status = ready.read_text().strip() if ready.exists() else None
++            if status is not None and status != "acquired":
++                # A refusing holder may already have exited. Reject before
++                # reading its /proc identity; there is no payload to recover.
++                raise life.Denied(f"lease was not acquired: {status}")
+             if identity.exists():
+                 life.trusted(identity)
+                 pid = int(identity.read_text().strip())
+@@ -386,10 +391,7 @@
+                 last_unlocked, held_seen = observe_lease_clock(
+                     last_unlocked, held_seen, stamp, held
+                 )
+-            if ready.exists():
+-                status = ready.read_text().strip()
+-                if status != "acquired":
+-                    raise life.Denied(f"lease was not acquired: {status}")
++            if status == "acquired":
+                 life.lease_proof(self.state)
+                 props = unit_properties(self.state["holder_unit"])
+                 if (
