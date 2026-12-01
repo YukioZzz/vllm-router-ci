@@ -43,8 +43,9 @@ functional lanes. They are not deployed by the existing installation scripts.
 
 - `buildkite/`: agent configuration, exact-digest image restoration,
   Docker-plugin validation, shared-host lease, and per-job readiness hook
-- `github-actions/` and `shared/`: symmetric SMG runner hooks and the host-local
-  lease helpers used by both CI systems
+- `github-actions/` and `shared/`: SMG runner hooks and the host-local
+  lease helpers used by both CI systems; [managed SMG preclaim](github-actions/preclaim/README.md)
+  owns the existing exclusive service and its release procedure
 - `netplan/`: the eight persistent jumbo-frame RoCE rails per host
 - `kernel/`: persistent kernel selection and verification helpers
 - `docs/operations.md`: installation, reboot, and maintenance runbook

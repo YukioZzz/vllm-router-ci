@@ -1,13 +1,10 @@
-"""Opt-in Linux qualification of the independently deployed SMG holder.
+"""Managed preclaim contracts with real Linux flocks and isolated OS boundaries.
 
-Supply AMD_CI_TEST_PRECLAIM_SOURCE as a read-only deployment snapshot directory.
 No production paths, systemd units, containers or GPUs are used.
 """
 
 import fcntl
-import hashlib
 import os
-from pathlib import Path
 import shutil
 import signal
 import subprocess
@@ -15,38 +12,20 @@ import sys
 import tempfile
 import time
 import unittest
+from pathlib import Path
+
+SOURCE = Path(__file__).resolve().parents[1] / "github-actions/preclaim"
 
 
-SOURCE = os.environ.get("AMD_CI_TEST_PRECLAIM_SOURCE")
-BASE_SHA = "629c98f0967d28a6ec5d509c60822497099754531140cf2dc60638541588cd01"
-PATCH = (
-    Path(__file__).resolve().parents[1] / "shared/compat/smg-preclaim-quarantine.patch"
-)
-
-
-@unittest.skipUnless(SOURCE, "deployed preclaim snapshot not supplied")
 class PreclaimCompatibilityTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         original = Path(SOURCE) / "amd-ci-hold-host-lease"
-        self.assertEqual(hashlib.sha256(original.read_bytes()).hexdigest(), BASE_SHA)
         self.holder = self.root / original.name
         shutil.copyfile(original, self.holder)
-        boundary = Path(SOURCE) / "linux_boundary.py"
-        self.assertIn(
-            hashlib.sha256(boundary.read_bytes()).hexdigest(),
-            {"ded2ba0c3f71fba56d88259652e5c6b2b38a30bbf163d5ad37893563bedb5df0",
-             "fb83a002ac4a9e52d902461f165cb07c393c536eb7d827430c7abdfa9531550f"},
-        )
-        shutil.copyfile(boundary, self.root / boundary.name)
-        subprocess.run(
-            ["patch", "--batch", "--fuzz=0", "-p1", "-i", str(PATCH)],
-            cwd=self.root,
-            check=True,
-            capture_output=True,
-        )
+        shutil.copyfile(SOURCE / "linux_boundary.py", self.root / "linux_boundary.py")
         self.lock = self.root / "host.lock"
         self.lock.touch()
         self.ready = self.root / "ready"
@@ -170,15 +149,13 @@ class PreclaimCompatibilityTest(unittest.TestCase):
         # Import the real deployed validator in an isolated process. Substitute
         # only receipt I/O, not the source hashes or the validation decision.
         code = r"""
-import sys
+import json, sys
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, sys.argv[1])
 import lifecycle as life
-old = life.source_hashes()
-life.HERE = Path(sys.argv[2])
-new = life.source_hashes()
-assert {key for key in old if old[key] != new[key]} == {'amd-ci-hold-host-lease', 'linux_boundary.py'}
+old = json.loads((Path(sys.argv[2])/'provenance.json').read_text())['upstream_sha256']
+assert old != life.source_hashes()
 with patch.object(life, 'read_root_json', return_value={'source_hashes': old}):
     try:
         life.require_runtime_seams({'qualification_receipt': 'unused'})
@@ -188,7 +165,8 @@ with patch.object(life, 'read_root_json', return_value={'source_hashes': old}):
         raise AssertionError('old receipt was accepted')
 """
         result = subprocess.run(
-            [sys.executable, "-c", code, str(Path(SOURCE).resolve()), str(package)],
+            [sys.executable, "-c", code, str(package), str(SOURCE)],
+            check=False,
             capture_output=True,
             text=True,
             timeout=10,
@@ -236,6 +214,7 @@ with patch.object(life, 'trusted'), patch.object(life, 'LOCK', lock), \
 """
         result = subprocess.run(
             [sys.executable, "-c", code, str(package)],
+            check=False,
             capture_output=True,
             text=True,
             timeout=10,

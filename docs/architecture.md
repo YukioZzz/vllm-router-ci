@@ -27,6 +27,8 @@ SMG GitHub Actions runners:
    `Runner.Listener --once`; its job-start hook verifies the same lease. It
    retains ownership through cleanup/recovery. The bootstrap hook in this
    repository is a separate fresh-host implementation, not its upgrade path.
+   The existing lifecycle is maintained in
+   [github-actions/preclaim](../github-actions/preclaim/README.md).
 2. Router's global Buildkite `pre-command` hook atomically claims both host
    locks for the lifetime of the Buildkite bootstrap.
 3. After ownership is established, Router restores the exact image digest and

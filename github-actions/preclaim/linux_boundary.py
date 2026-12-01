@@ -385,6 +385,11 @@ class LinuxBoundary:
         held_seen = False
         identity = Path(str(ready) + ".holder-pid")
         while time.monotonic() < until:
+            status = ready.read_text().strip() if ready.exists() else None
+            if status is not None and status != "acquired":
+                # A refusing holder may already have exited. Reject before
+                # reading its /proc identity; there is no payload to recover.
+                raise life.Denied(f"lease was not acquired: {status}")
             if identity.exists():
                 life.trusted(identity)
                 pid = int(identity.read_text().strip())
@@ -404,10 +409,7 @@ class LinuxBoundary:
                 last_unlocked, held_seen = observe_lease_clock(
                     last_unlocked, held_seen, stamp, held
                 )
-            if ready.exists():
-                status = ready.read_text().strip()
-                if status != "acquired":
-                    raise life.Denied(f"lease was not acquired: {status}")
+            if status == "acquired":
                 life.lease_proof(self.state)
                 props = unit_properties(self.state["holder_unit"])
                 if (

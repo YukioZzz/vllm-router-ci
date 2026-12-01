@@ -131,6 +131,15 @@ process_matches || {
   exit 1
 }
 
+# Shared supervisors may release flock while retaining claims after failed
+# cleanup or SIGKILL. Inspect under the same exclusive lease, before admission.
+# These claims belong to another owner: never recover or remove them here.
+if compgen -G "${lock_path}.claims/*.claim" >/dev/null; then
+  lease_log shared-quarantined
+  write_status quarantined
+  exit 1
+fi
+
 write_status acquired
 
 while process_matches; do
