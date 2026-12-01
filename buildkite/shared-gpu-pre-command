@@ -29,9 +29,16 @@ cleanup_wait() {
 }
 trap cleanup_wait EXIT
 trap 'exit 130' INT TERM HUP
-nohup python3 "${lease_root}/shared/gpu_lease.py" \
+case ${AMD_CI_NODES:?shared jobs must declare nodes} in
+  1) lease_command=(gpu_lease.py --buildkite-job-id "${BUILDKITE_JOB_ID:?}") ;;
+  2)
+    python3 -c 'import json,os,sys; sys.exit(0 if json.loads(os.environ.get("BUILDKITE_PLUGINS") or "[]") == [] else "paired shared jobs must not use plugins")'
+    lease_command=(job_lease.py)
+    ;;
+  *) echo 'ERROR: AMD_CI_NODES must be 1 or 2' >&2; exit 2 ;;
+esac
+nohup python3 "${lease_root}/shared/${lease_command[0]}" "${lease_command[@]:1}" \
   --count "${AMD_CI_GPU_COUNT}" --owner-pid "${owner}" \
-  --buildkite-job-id "${BUILDKITE_JOB_ID:?}" \
   --owner-start "${fields[19]}" --ready "${ready_dir}/ready.json" \
   </dev/null >"${ready_dir}/holder.log" 2>&1 &
 holder=$!
@@ -43,10 +50,15 @@ while [[ ! -s ${ready_dir}/ready.json ]]; do
   fi
   sleep 1
 done
-export AMD_CI_GPU_LEASE
-AMD_CI_GPU_LEASE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["lease"])' "${ready_dir}/ready.json")
-policy=$(python3 "${lease_root}/shared/container_policy.py" buildkite)
-eval "${policy}"
+if [[ ${AMD_CI_NODES:?shared jobs must declare nodes} == 2 ]]; then
+  export AMD_CI_JOB_LEASE
+  AMD_CI_JOB_LEASE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["job_lease"])' "${ready_dir}/ready.json")
+else
+  export AMD_CI_GPU_LEASE
+  AMD_CI_GPU_LEASE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["lease"])' "${ready_dir}/ready.json")
+  policy=$(python3 "${lease_root}/shared/container_policy.py" buildkite)
+  eval "${policy}"
+fi
 acquired=true
 # The holder outlives this hook and owns cleanup until bootstrap termination.
-echo "Acquired shared GPU lease ${AMD_CI_GPU_LEASE_ID} (${AMD_CI_GPU_COUNT} GPUs)"
+echo "Acquired shared GPU lease (${AMD_CI_NODES:?shared jobs must declare nodes} nodes, ${AMD_CI_GPU_COUNT} GPUs per node)"

@@ -1,7 +1,9 @@
-# Shared GPU admission (opt-in)
+# Shared GPU admission
 
-Single-host functional jobs can share GPUs. Existing paired RDMA and performance
-lanes stay exclusive. Nothing installs or enables this path automatically.
+Functional jobs can request GPUs on one host or on both hosts. Existing callers
+without resource declarations remain exclusive. Declared resources default to
+sharing; `exclusive: true` selects whole-host admission. Performance lanes stay exclusive.
+Nothing installs or enables this path automatically.
 
 Admission knows GPU count, inventory, owner and container client; it does not
 inspect test names or repository test paths. Callers select compatible workloads
@@ -18,10 +20,13 @@ Actions service     -> lease -> Listener --once -> container hook
 
 ## Contract
 
-`gpu_lease.py` is the only allocator. A root-owned inventory names individual
+`gpu_lease.py` remains the GPU allocator; the paired coordinator reuses it on
+each host. A root-owned inventory names individual
 render devices and sysfs VRAM counters. Allocation never holds partial grants
 while waiting. Containers receive `/dev/kfd`, only granted render nodes,
-proportional CPU/RAM limits and private IPC/PID/network namespaces. Tests use
+proportional CPU/RAM limits and private IPC/PID namespaces. Single-host jobs
+also use private networking; the RDMA adapter uses host networking with a
+reserved port block and one exclusively leased NIC per node. Tests use
 runtime-local device numbers. Runner names and workspaces must be unique.
 
 All clients use the same host lock and inventory. Claims live under
@@ -34,14 +39,14 @@ bootstrap termination. PID disappearance or low VRAM alone is insufficient.
 Missing telemetry, failed cleanup, interrupted bootstrap or supervisor SIGKILL
 retains claims for operator inspection. There is no GPU reset or stale-claim
 reaper. This is cooperative scheduling for trusted CI, not a security boundary
-against jobs with Docker access. Fair queueing, multi-node sharing and shared
-performance measurements are outside this change.
+against jobs with Docker access. Fair queueing and shared performance
+measurements are outside this change.
 
 ## Upgrade compatibility
 
 Merge host-scope support first. Existing callers keep the same exclusive lock,
-CLI and `single`/`pair` meanings; omitted scope still means `pair`. Shared jobs
-use a separate queue or registration, so upgrading the code does not opt existing
+numeric node-count protocol; omitted declarations still reserve both hosts. Shared jobs
+use resource declarations (Buildkite) or dedicated registrations (Actions), so upgrading the code does not opt existing
 jobs into sharing. GPU counts come from callers and the inventory, not test names.
 
 Mixed holder versions are not sufficient for shared admission: every exclusive
@@ -54,16 +59,17 @@ until then, including on independently deployed SMG admission.
 
 1. Deploy host-scope support (#12) without changing SMG. Old Router callers keep
    paired admission; the scope-declaring Router change can merge independently.
-2. Qualify the compatibility patch against each host's **active service source**,
-   not an old directory still on disk. Use the package's native systemd/memory
-   probe and retain exact-source receipts. Preserve terminal recovery records.
+2. Deploy the [managed exclusive preclaim](../github-actions/preclaim/README.md)
+   through its staged release, native qualification and drained activation steps.
+   This is part of the infra rollout, not a dependency on an SMG workflow PR.
+   Preserve terminal recovery records.
 3. Install shared infrastructure in an inactive versioned directory first.
    Wire shared admission only after those host prerequisites pass.
-   Do not create/activate shared runner services or change consumer flags during
-   this stage. Existing exclusive callers keep their current interfaces.
-4. Router and SMG may merge and enable independently. Keep `ROCM_SHARED_GPUS=0`
-   and `SMG_AMD_SHARED_GPUS=false` until each consumer is separately qualified.
-   A consumer rollback disables its flag; it does not remove host claim guards.
+   Do not activate shared runner services before qualification. Existing exclusive callers keep their current interfaces.
+4. After infra deployment acceptance, Router and SMG may merge independently.
+   Resource declarations select sharing without a separate environment toggle.
+   To roll back a consumer, set `exclusive: true` or revert its declaration;
+   do not remove host claim guards.
 
 Back up the exact installed files/configuration before each stage and record
 source hashes, receipts and post-checks. For a live Router-only upgrade, update
@@ -81,31 +87,21 @@ as a shared-GPU deployment step. That command is fresh-host bootstrap only.
 The shared runner entry point rejects the existing SMG root (including symlink
 aliases and subdirectories) and inherited job hooks or hook settings in `.env`.
 
-Before enabling shared jobs, verify the installed SMG admission uses the same
-host lock and rejects quarantined claims. If it does not, keep shared admission
-disabled and coordinate a separate compatibility change with its owner; do not
-overwrite it or bypass quarantine checks. Coexistence preserves mutual exclusion,
-not identical queue latency: jobs still contend for the same physical GPUs.
+Before enabling shared jobs, infrastructure must install and qualify claim
+rejection in every exclusive admission path. The existing SMG preclaim is now
+maintained in [github-actions/preclaim](../github-actions/preclaim/README.md),
+including its recovery code and release procedure. It takes the exclusive lock
+before Listener startup; the job-start hook verifies that same lease. Do not
+substitute the fresh-host bootstrap holder for this lifecycle.
 
-**Deployed preclaim is not yet qualified.** The 2026-11-30 MI300 snapshot
-acquires the exclusive host lock before starting `Runner.Listener --once`;
-its job-start hook verifies that lease rather than acquiring another one.
-Its holder does not check shared claims. Normal flock exclusion works, but
-shared cleanup failure or supervisor SIGKILL can leave claims after releasing
-the lock, which that holder ignores. Keep shared admission disabled on these
-hosts. The repository holder tests do not establish deployed compatibility.
+Coexistence preserves mutual exclusion, not identical queue latency: jobs still
+contend for the same physical GPUs. After host acceptance, Router and SMG can
+opt in independently without further patches to the old exclusive entry.
 
-Do not replace that holder with this repository's bootstrap script: the deployed
-lifecycle also owns recovery and verifies installed helper identity. A separate,
-owner-coordinated change must preserve those contracts and reject claims before
-starting the listener. The offline [compatibility patch](compat/README.md) covers the inspected holder;
-it is not installed, and the patched package still needs its own qualification.
-
-1. Arrange an idle rollout window without stopping other jobs. Inspect installed
-   admission: some SMG
-   deployments use a separate rollout package. **Every exclusive path must
-   reject remaining `*.claim` files after obtaining the host lock**, as the
-   holder scripts here do. Updating this repo does not update that package.
+1. Arrange an idle rollout window without stopping other jobs. Inspect active
+   service sources and complete the managed preclaim deployment on both hosts.
+   Every exclusive path must reject remaining claims after obtaining the host
+   lock. Repository merge alone does not update running services.
 2. Install `shared/`, `buildkite/` and `github-actions/` under
    `/usr/local/lib/amd-ci`, root-owned and not writable by jobs. Create root-owned
    mode-0644 `/etc/amd-ci/gpu-pool.json` from the example. Inventory the actual
@@ -118,19 +114,90 @@ it is not installed, and the patched package still needs its own qualification.
 
 ### Buildkite
 
-Create queue `router_rocm_mi300_shared`. Install `shared-gpu-pre-command` and
-`shared-gpu-pre-exit` as its agent `pre-command` and `pre-exit` hooks. Leave
-paired-agent hooks alone. Jobs use Docker plugin **v5.14.0**, declare
-`AMD_CI_GPU_COUNT`, and omit device, privilege, IPC and resource overrides.
-The hook validates `BUILDKITE_PLUGINS` because plugin variables are applied only
-when the plugin hook runs. The existing plugin receives the assigned devices
-and limits; its `environment` list must include `AMD_CI_GPU_COUNT` and
-`AMD_CI_GPU_LEASE_ID`.
+Use the existing `router_rocm_mi300_2` queue for both modes. Install `buildkite/pre-command`
+and `buildkite/pre-exit` together. The entrypoint reads `AMD_CI_NODES`,
+`AMD_CI_GPU_COUNT`, and `AMD_CI_EXCLUSIVE` (`true`/`false`); the uploader derives
+these from job resources. A GPU count defaults to sharing, while legacy jobs
+without it remain exclusive. Empty/invalid fields and supplied lease outputs fail
+before admission. The exclusive branch reuses the host lease/readiness helpers;
+the shared branch sources `shared-gpu-pre-command` to preserve exported grant and
+Docker settings. Completion is a no-op without a shared grant.
+
+Install the complete shared release under `/usr/local/lib/amd-ci` before switching
+hooks. Drain existing bootstraps, back up and inspect all active hooks; reconcile
+any extra cleanup hooks rather than overwriting them. Never retain unscoped
+whole-host cleanup for a shared job. Roll out pre-command/pre-exit as one set.
+Keep the current agent count during installation. After isolation/cancellation
+acceptance, provision at least two concurrent agent slots on this same queue,
+with distinct agent identities and checkout directories; `spawn=1` serializes
+Router jobs even when GPU leases could coexist. Increasing slots is an explicit
+operator action, not an automatic installer change or a fairness guarantee.
+
+Single-host shared jobs use Docker plugin **v5.14.0** and omit device, privilege,
+IPC and resource overrides. The adapter validates `BUILDKITE_PLUGINS` before
+exporting assigned devices and limits; include `AMD_CI_GPU_COUNT` and
+`AMD_CI_GPU_LEASE_ID` in the plugin environment. Exclusive presets retain their
+existing container settings. Raw-host paired jobs have no Docker plugin.
 
 The resource wait is bounded at six hours; callers must preserve a separate
 test execution timeout. Inventory lease duration must cover image startup,
 tests, artifacts and teardown (example: 90 minutes). Holder logs stay in the
 temporary directory printed by the hook, including after quarantine.
+
+### Two-host Buildkite jobs
+
+A job declares `resources: {nodes: 2, gpus_per_node: 1}` in the Router pipeline.
+The uploader passes `AMD_CI_NODES=2`, `AMD_CI_GPU_COUNT=1` and
+`AMD_CI_EXCLUSIVE=false` to the same queue. The unified hook selects the paired
+supervisor. No Docker plugin is used; the harness consumes both node grants.
+`exclusive: true` selects the existing two-host lock instead. The current cluster
+supports one or two nodes, not arbitrary N.
+
+`job_lease.py` starts `node_lease.py` locally and over SSH, using the **same
+immutable release path on both hosts**. `/etc/amd-ci/job-pool.json` (see example)
+is root-owned and names the worker SSH alias; jobs cannot choose their own host
+inventory. Both GPU inventories and their parent directories must be root-owned
+and not group/world writable. Each host must have a distinct `/etc/machine-id`.
+
+Each GPU inventory also needs operator-qualified `rdma_slots`, for example:
+
+```json
+"rdma_slots": [
+  {"nic": "mlx5_0", "uverbs": "/dev/infiniband/uverbs0",
+   "interface": "eth2", "address": "192.168.200.1", "port_base": 15000}
+]
+```
+
+This is a schema example, not a usable machine inventory. Inventory the real
+NIC/uverbs/interface/address mapping on each host and check reachability between
+all eligible slots. Each slot reserves its NIC and 32 consecutive TCP/UDP ports;
+port blocks must not overlap each other or other host services/ephemeral ports.
+GPU and NIC affinity/performance are not inferred from their numeric IDs. A job
+uses one slot per node regardless of its GPU count. Another RDMA job needs a
+second free NIC slot; single-host jobs can use the remaining GPUs without a NIC.
+
+Admission prepares both hosts, activates both, then publishes the job manifest.
+If the second host is busy, it releases the first before retrying. There is no
+FIFO, priority adjustment or fairness promise. Losing an active channel, missing
+the bootstrap completion receipt, failed Docker cleanup or non-idle GPU telemetry
+retains claims. The other node is also stopped; nothing automatically clears
+quarantine. NIC claims share the existing `.claims` directory, so legacy
+exclusive holders must honor them as well as GPU claims.
+
+The RDMA harness consumes `AMD_CI_JOB_LEASE` through `rdma_environment.py`. The
+adapter verifies both live holders and supplies per-node devices, NICs, ports,
+cache paths, unique container names and cleanup labels. It does not grant
+`--privileged`, host IPC or all render/NIC devices. The local evaluation container
+uses 1 CPU and 2 GiB **from** the coordinator grant, leaving the rest for prefill;
+budget host-side router/agent overhead separately. Both per-node lease lifetimes
+must cover the job budget; the coordinator rejects a shorter node budget.
+
+Do not submit paired shared jobs until real-device qualification covers scoped
+GPU/NIC visibility, dynamic ports, read/write transfer, concurrent jobs and
+cancellation/SSH loss. CPU process tests prove admission/rollback, not ROCm or
+RDMA device isolation. Activating this path must not replace existing SMG
+registrations, preclaims, recovery handlers, lock files or active service code.
+Use the compatibility rollout stages above, including current-source SMG guards.
 
 ### Actions
 
@@ -150,8 +217,10 @@ gives it a lease-specific internal `RUNNER_NAME` for Docker labels, leaving the
 real runner registration unchanged. The supervisor uses that same label to
 remove owned networks if cancellation interrupts the hook's normal cleanup.
 
-Jobs supply an image and `AMD_CI_GPU_COUNT`, without Docker options, ports or
-user mounts. Inventory supplies `/models`. Docker actions and service containers
+Jobs declare `resources: {nodes: 1, gpus_per_node: N}`; the Actions reusable
+workflow passes `AMD_CI_NODES=1` and `AMD_CI_GPU_COUNT=N` to the container hook.
+The hook rejects other node counts before creating the container. Jobs supply
+an image without Docker options, ports or user mounts. Inventory supplies `/models`. Docker actions and service containers
 are rejected on this lane. An unassigned listener stops after 15 minutes.
 Dedicated runner admission requires the entire lease plus cleanup to fit outside the existing
 05:00–06:30 UTC Router reservation. Waiting listeners can reserve idle capacity;
@@ -162,7 +231,7 @@ functional runner or substitute it for the existing preclaim service.
 
 ## Qualification, quarantine and rollback
 
-Before enabling caller flags, run one job from each CI concurrently. Check
+Before merging shared consumer declarations, run one job from each CI concurrently. Check
 disjoint devices, exact `torch.cuda.device_count()`, CPU/RAM limits and private
 ports/workdirs. Cancel one; confirm the other survives. Check an exclusive job
 waits and a killed supervisor's quarantine blocks exclusive admission. These
@@ -173,7 +242,8 @@ manifest, exact container label, processes and GPU telemetry. Clean only
 confirmed owned leftovers. Remove only inspected claims/manifests after cleanup.
 Do not clear claims based on an idle memory counter alone.
 
-Rollback disables caller flags first, then drains shared services/registrations.
+Rollback sets caller resources to `exclusive: true` (or reverts the declaration)
+first, then drains shared services/registrations.
 Keep claim guards until all quarantines are resolved; never delete lock files
 or claims to force a queued job through.
 
@@ -181,6 +251,7 @@ or claims to force a queued job through.
 
 ```bash
 python3 -m unittest discover -s tests -p test_gpu_lease.py -v
+python3 -m unittest discover -s tests -p test_job_lease.py -v
 ./scripts/validate-repository.sh
 ./tests/test-ci-lease.sh
 ./tests/test-nightly-monitor.sh

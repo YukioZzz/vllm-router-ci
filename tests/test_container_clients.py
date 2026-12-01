@@ -105,7 +105,7 @@ class ContainerClientsTest(unittest.TestCase):
                     "jobContainer": {
                         "image": "test-image",
                         "workingDirectory": "/__w",
-                        "environmentVariables": {"AMD_CI_GPU_COUNT": "1"},
+                        "environmentVariables": {"AMD_CI_NODES": "1", "AMD_CI_GPU_COUNT": "1"},
                         "systemMountVolumes": [],
                     }
                 },

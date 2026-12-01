@@ -50,6 +50,8 @@ def github_input(message, grant):
     if container.get("createOptions") or container.get("portMappings"):
         raise ValueError("shared job must not supply Docker options or published ports")
     env = container.setdefault("environmentVariables", {})
+    if env.get("AMD_CI_NODES") != "1":
+        raise ValueError("Actions shared admission requires resources.nodes=1")
     if env.get("AMD_CI_GPU_COUNT") != str(len(grant["devices"])):
         raise ValueError("job GPU request does not match the pre-admission lease")
     # User mounts can defeat device/socket isolation. Cache provisioning is an

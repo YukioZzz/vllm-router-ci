@@ -207,6 +207,7 @@ import lifecycle as life
 import linux_boundary as boundary
 root = Path(sys.argv[1])
 config = {'active_state': str(root/'state.json'), 'owner_unit': 'test-owner.service',
+          'qualification_receipt': str(root/'qualification.json'),
           'profile': 'pr', 'registration_id': 'test', '_config_sha256': 'test',
           'cleanup_seconds': 1, 'margin_seconds': 1, 'lease_wait_seconds': 1}
 read_text = Path.read_text

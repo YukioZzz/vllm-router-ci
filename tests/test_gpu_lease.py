@@ -239,6 +239,7 @@ class LeaseTest(unittest.TestCase):
                     "createOptions": "",
                     "environmentVariables": {
                         "AMD_CI_GPU_COUNT": "2",
+                        "AMD_CI_NODES": "1",
                         "HIP_VISIBLE_DEVICES": "7",
                     },
                     "systemMountVolumes": [
@@ -264,6 +265,15 @@ class LeaseTest(unittest.TestCase):
             bad = copy.deepcopy(message)
             bad["args"]["jobContainer"][key] = value
             with self.subTest(key=key), self.assertRaises(ValueError):
+                github_input(bad, grant)
+        for nodes in (None, "", "0", "2"):
+            bad = copy.deepcopy(message)
+            env = bad["args"]["jobContainer"]["environmentVariables"]
+            if nodes is None:
+                env.pop("AMD_CI_NODES")
+            else:
+                env["AMD_CI_NODES"] = nodes
+            with self.subTest(nodes=nodes), self.assertRaisesRegex(ValueError, "resources.nodes=1"):
                 github_input(bad, grant)
         message["args"]["services"] = [{"image": "redis"}]
         with self.assertRaises(ValueError):

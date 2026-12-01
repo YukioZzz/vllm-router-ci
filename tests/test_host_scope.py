@@ -124,6 +124,20 @@ class HostScopeTest(unittest.TestCase):
         self.assertFalse(ready.exists())
         self.assertIsNone(holder.poll())
 
+    def test_quarantine_blocks_both_scopes(self):
+        claims = self.directory / "local.lock.claims"
+        claims.mkdir()
+        (claims / "renderD128.claim").touch()
+        for args in ([], ["1"], ["2"]):
+            with self.subTest(args=args):
+                owner, holder, local, ready = self.holder(args)
+                self.assertEqual(holder.wait(timeout=5), 1)
+                self.assertEqual(ready.read_text().strip(), "quarantined")
+                self.assertFalse(self.log.exists())
+                self.assertTrue(self.free(local))
+                owner.terminate()
+                owner.wait(timeout=5)
+
     def test_invalid_scope_rejected(self):
         for name in (
             "acquire-cluster-lease.sh",

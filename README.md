@@ -38,8 +38,8 @@ accuracy against the required `0.4100` threshold.
 
 ## Repository layout
 
-The [shared GPU admission proposal](shared/README.md) adds an opt-in single-host
-functional lane. It is not deployed by the existing installation scripts.
+The [shared GPU admission proposal](shared/README.md) adds opt-in single- and two-host
+functional lanes. They are not deployed by the existing installation scripts.
 
 - `buildkite/`: agent configuration, exact-digest image restoration,
   Docker-plugin validation, shared-host lease, and per-job readiness hook
