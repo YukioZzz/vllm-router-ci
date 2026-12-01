@@ -68,9 +68,14 @@ def cgroup_empty(cgroup):
     root = Path("/sys/fs/cgroup") / cgroup.lstrip("/")
     # cgroup.procs is non-recursive. Include every nested cgroup and recheck
     # after stop; a child subgroup is not proof of quiescence by itself.
-    return not root.exists() or all(
-        not path.read_text().strip() for path in root.rglob("cgroup.procs")
-    )
+    try:
+        return not root.exists() or all(
+            not path.read_text().strip() for path in root.rglob("cgroup.procs")
+        )
+    except FileNotFoundError:
+        # systemd may remove an empty subgroup between enumeration and read.
+        # Require a fresh observation rather than accepting a partial scan.
+        return False
 
 
 def drain_owner_helpers(state, until):

@@ -18,6 +18,23 @@ SOURCE = Path(__file__).resolve().parents[1] / "github-actions/preclaim"
 
 
 class PreclaimCompatibilityTest(unittest.TestCase):
+    def test_cgroup_disappearance_requires_a_fresh_scan(self):
+        code = """
+import sys
+from pathlib import Path
+from unittest.mock import Mock, patch
+sys.path.insert(0, sys.argv[1])
+import linux_boundary as boundary
+name = '/system.slice/smg-amd-ci-job-' + 'a' * 32 + '.service'
+with patch.object(Path, 'exists', return_value=True), patch.object(
+    Path, 'rglob', return_value=[Mock(read_text=Mock(side_effect=FileNotFoundError))]
+):
+    assert boundary.cgroup_empty(name) is False
+with patch.object(Path, 'exists', return_value=False):
+    assert boundary.cgroup_empty(name) is True
+"""
+        subprocess.run([sys.executable, "-c", code, str(SOURCE)], check=True, timeout=10)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
