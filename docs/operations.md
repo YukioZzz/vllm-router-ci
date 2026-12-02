@@ -132,7 +132,8 @@ the known-good kernel installed so rollback remains possible.
 
 ## Buildkite job resources
 
-Router jobs declare `resources: {nodes: 1, gpus_per_node: 2}`. The uploader
+Exclusive Router jobs declare
+`resources: {nodes: 1, gpus_per_node: 2, exclusive: true}`. The uploader
 passes the node count as `AMD_CI_NODES`; test authors do not set this environment
 variable. The exclusive hook and helpers accept numeric node counts:
 
@@ -155,9 +156,10 @@ and preserve their inodes. Do not mix the old string-argument hook with new
 numeric helpers. Back up and roll back the whole set on failure. Preserve SMG
 services, preclaims, recovery and configuration. No deployment is performed by
 this source change. Old undeclared YAML remains two-host exclusive; deploy the
-numeric hook before relying on single-host admission. Client PRs may merge
-independently with sharing disabled; older hooks ignore AMD_CI_NODES and
-continue reserving both hosts.
+numeric hook before relying on single-host admission. Deploy and qualify shared
+admission (#11) before merging clients that declare shared resources. A resource
+declaration defaults to sharing; `exclusive: true` selects this whole-host path.
+Older hooks ignore AMD_CI_NODES and continue reserving both hosts.
 
 CPU regression checks (Linux, temporary locks and mocked hardware):
 
