@@ -26,3 +26,6 @@ jobs:
 
       - name: Test shared AMD CI lease
         run: ./tests/test-ci-lease.sh
+
+      - name: Test Buildkite host scope
+        run: python3 -m unittest discover -s tests -p test_host_scope.py

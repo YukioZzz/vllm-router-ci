@@ -2,6 +2,12 @@
 
 set -Eeuo pipefail
 
+readonly NODES=${1-2}
+case "${NODES}" in
+  1|2) ;;
+  *) echo "ERROR: node count must be 1 or 2" >&2; exit 2 ;;
+esac
+
 # Keep the image and worker fixed: this script runs before job-controlled
 # environment variables may be trusted on the dedicated coordinator.
 readonly WORKER_SSH_HOST=vllm-router-rocm-worker
@@ -54,6 +60,11 @@ ensure_worker_image() {
     docker image inspect "${ROCM_VLLM_IMAGE}" >/dev/null
   echo "Pinned ROCm image restored on worker"
 }
+
+if [[ ${NODES} == 1 ]]; then
+  ensure_coordinator_image
+  exit 0
+fi
 
 ensure_coordinator_image &
 coordinator_pid=$!

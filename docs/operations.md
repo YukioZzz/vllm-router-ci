@@ -19,6 +19,12 @@
 
 ## Coordinator readiness and activation
 
+For existing SMG installations, a Router-only update must not run
+`shared/stage-host-coordination.sh` or change SMG runner registrations, labels,
+`.env`, hooks or services. Verify lock compatibility first; use the Buildkite
+staging entry point only in a coordinated idle window. The initial-setup recipe
+below applies only to fresh hosts, not upgrades.
+
 These two MI300X hosts are also SMG GitHub Actions runners. Before enabling
 Router, stage the shared host lease on **both** machines:
 
@@ -123,3 +129,40 @@ Do not move the production pair to a new kernel merely because a DKMS update
 completed. Validate the candidate kernel on a drained host, including amdgpu,
 PeerDirect, all HCAs, GPU-memory RDMA, XGMI, and both live MoRI RDMA modes. Keep
 the known-good kernel installed so rollback remains possible.
+
+## Buildkite job resources
+
+Exclusive Router jobs declare
+`resources: {nodes: 1, gpus_per_node: 2, exclusive: true}`. The uploader
+passes the node count as `AMD_CI_NODES`; test authors do not set this environment
+variable. The exclusive hook and helpers accept numeric node counts:
+
+- `1`: lock/check the coordinator only; no worker SSH or RDMA readiness check.
+- `2`: lock/check both hosts, including the RDMA fabric.
+- No declaration/argument: retain the original two-host exclusive behavior.
+
+Empty, nonnumeric and unsupported counts fail before allocation. This stage
+still locks entire hosts; GPU counts become allocation requests only when the
+separate shared admission path is enabled. No fairness queue is introduced.
+
+The earlier unmerged `single/pair` declaration is removed. Read-only inspection
+found it in the installed Router hook/helper chain, but not in upstream job
+YAML, host/service configuration or active process overrides. Historical manual
+qualification invocations are not a maintained consumer interface.
+
+Upgrade the hook and all five Router helpers as one compatible set. Quiesce only
+Router admission and wait for its bootstraps to exit; use the real host leases
+and preserve their inodes. Do not mix the old string-argument hook with new
+numeric helpers. Back up and roll back the whole set on failure. Preserve SMG
+services, preclaims, recovery and configuration. No deployment is performed by
+this source change. Old undeclared YAML remains two-host exclusive; deploy the
+numeric hook before relying on single-host admission. Deploy and qualify shared
+admission (#11) before merging clients that declare shared resources. A resource
+declaration defaults to sharing; `exclusive: true` selects this whole-host path.
+Older hooks ignore AMD_CI_NODES and continue reserving both hosts.
+
+CPU regression checks (Linux, temporary locks and mocked hardware):
+
+```bash
+python3 -m unittest discover -s tests -p test_host_scope.py
+```

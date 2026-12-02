@@ -2,6 +2,12 @@
 
 set -Eeuo pipefail
 
+readonly NODES=${1-2}
+case "${NODES}" in
+  1|2) ;;
+  *) echo "ERROR: node count must be 1 or 2" >&2; exit 2 ;;
+esac
+
 readonly HOLDER_PATH=/usr/local/sbin/vllm-router-rocm-hold-cluster-lease
 readonly ACQUIRE_TIMEOUT_SECONDS=21600
 readonly NOTICE_INTERVAL_SECONDS=60
@@ -57,7 +63,7 @@ trap cleanup EXIT
 trap 'exit 130' TERM INT HUP
 
 nohup "${HOLDER_PATH}" \
-  "${owner_pid}" "${owner_starttime}" "${ready_path}" \
+  "${owner_pid}" "${owner_starttime}" "${ready_path}" "${NODES}" \
   </dev/null >/dev/null 2>&1 &
 holder_pid=$!
 
@@ -69,7 +75,7 @@ while (( SECONDS < deadline )); do
     case "${status}" in
       acquired)
         lease_acquired=1
-        echo "Acquired exclusive coordinator/worker AMD CI lease"
+        echo "Acquired exclusive ${NODES} AMD CI lease"
         exit 0
         ;;
       owner-gone)
@@ -90,11 +96,11 @@ while (( SECONDS < deadline )); do
   fi
 
   if (( SECONDS >= next_notice )); then
-    echo "Waiting for the shared MI300X hosts to become available"
+    echo "Waiting for the ${NODES} MI300X lease to become available"
     next_notice=$((SECONDS + NOTICE_INTERVAL_SECONDS))
   fi
   sleep 1
 done
 
-echo "ERROR: timed out waiting for the shared MI300X hosts" >&2
+echo "ERROR: timed out waiting for the ${NODES} MI300X lease" >&2
 exit 1
