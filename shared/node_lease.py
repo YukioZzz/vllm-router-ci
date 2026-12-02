@@ -17,7 +17,7 @@ import sys
 import time
 from pathlib import Path
 
-from gpu_lease import Pool, atomic_json, cleanup_resources, lock
+from gpu_lease import OWNER_GRACE_SECONDS, Pool, atomic_json, cleanup_resources, lock
 
 
 def host_identity():
@@ -157,7 +157,14 @@ def serve(pool, count, rdma, input_stream=sys.stdin, output_stream=sys.stdout):
             message = json.loads(line)
             if message == {"action": "activate"} and not activated:
                 activated = True
-                deadline = time.monotonic() + pool.config["max_lease_seconds"]
+                # Let the coordinator terminate its owner and collect pre-exit
+                # before a healthy node independently quarantines the grant.
+                deadline = (
+                    time.monotonic()
+                    + pool.config["max_lease_seconds"]
+                    + OWNER_GRACE_SECONDS
+                    + 5
+                )
                 print('{"status":"active"}', file=output_stream, flush=True)
             elif (
                 set(message) == {"action", "finished"}

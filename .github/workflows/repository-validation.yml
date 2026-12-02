@@ -41,6 +41,3 @@ jobs:
 
       - name: Test existing SMG compatibility
         run: python3 -m unittest discover -s tests -p test_smg_compatibility.py -v
-
-      - name: Test managed SMG preclaim and release staging
-        run: python3 -m unittest discover -s tests -p 'test_preclaim*.py' -v

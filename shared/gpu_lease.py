@@ -85,6 +85,25 @@ def validate_config(config):
         raise ValueError("duplicate GPU in inventory")
 
 
+# Required agent cancel grace; leaves time for plugin teardown
+# and pre-exit to publish its completion receipt.
+OWNER_GRACE_SECONDS = 60
+
+
+def finish_owner(owner, receipt):
+    if start_time(owner[0]) == owner[1]:
+        try:
+            os.kill(owner[0], signal.SIGTERM)
+            until = time.monotonic() + OWNER_GRACE_SECONDS
+            while start_time(owner[0]) == owner[1] and time.monotonic() < until:
+                time.sleep(0.1)
+            if start_time(owner[0]) == owner[1]:
+                os.kill(owner[0], signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    return start_time(owner[0]) != owner[1] and receipt.exists()
+
+
 class Pool:
     def __init__(self, config):
         validate_config(config)
@@ -101,7 +120,15 @@ class Pool:
     def acquire(self, count):
         if type(count) is not int or not 1 <= count <= len(self.config["gpus"]):
             raise ValueError("GPU count is outside the configured inventory")
-        host = lock(self.config["host_lock"], fcntl.LOCK_SH)
+        # Exclusive waiters keep the gate closed while existing readers drain.
+        # Release our gate before allocating; the host lock protects this lease.
+        gate = lock(self.config["host_lock"] + ".gate", fcntl.LOCK_SH)
+        if gate is None:
+            return None
+        try:
+            host = lock(self.config["host_lock"], fcntl.LOCK_SH)
+        finally:
+            os.close(gate)
         if host is None:
             return None
         descriptors, selected = [host], []
@@ -327,22 +354,10 @@ def supervise(
         try:
             if child:
                 terminate_group(child)
-            # A bootstrap PID disappearing alone cannot prove that its plugin
-            # children have finished. Require its pre-exit receipt as well.
-            owner_finished = owner is None or (
-                start_time(owner[0]) != owner[1]
-                and lease.path.with_suffix(".finished").exists()
+            # Read the receipt after shutdown, including timeout-triggered exits.
+            owner_finished = owner is None or finish_owner(
+                owner, lease.path.with_suffix(".finished")
             )
-            if owner and start_time(owner[0]) == owner[1]:
-                try:
-                    os.kill(owner[0], signal.SIGTERM)
-                    until = time.monotonic() + 10
-                    while start_time(owner[0]) == owner[1] and time.monotonic() < until:
-                        time.sleep(0.1)
-                    if start_time(owner[0]) == owner[1]:
-                        os.kill(owner[0], signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
             cleanup_resources(lease)
             deadline = time.monotonic() + pool.config["drain_seconds"]
             while time.monotonic() < deadline:

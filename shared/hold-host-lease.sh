@@ -45,7 +45,7 @@ process_matches() {
   stat_line=$(<"/proc/${OWNER_PID}/stat")
   stat_tail=${stat_line##*) }
   read -r -a fields <<<"${stat_tail}"
-  [[ ${#fields[@]} -ge 20 && ${fields[19]} == "${OWNER_STARTTIME}" ]]
+  [[ ${#fields[@]} -ge 20 && ${fields[0]} != Z && ${fields[19]} == "${OWNER_STARTTIME}" ]]
 }
 
 write_status() {
@@ -61,11 +61,17 @@ process_matches || {
   exit 1
 }
 
+exec 8>>"${lock_path}.gate"
 exec 9>>"${lock_path}"
-if ! flock -w "${WAIT_SECONDS}" 9; then
-  write_status busy
-  exit 75
-fi
+deadline=$((SECONDS + WAIT_SECONDS))
+trap 'exit 130' TERM INT HUP
+for fd in 8 9; do
+  while ! flock -n "${fd}"; do
+    process_matches || { write_status owner-gone; exit 1; }
+    (( SECONDS < deadline )) || { write_status busy; exit 75; }
+    sleep 0.2
+  done
+done
 
 process_matches || {
   write_status owner-gone

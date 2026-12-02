@@ -36,7 +36,7 @@ process_matches() {
   stat_line=$(<"/proc/${OWNER_PID}/stat")
   stat_tail=${stat_line##*) }
   read -r -a fields <<<"${stat_tail}"
-  [[ ${#fields[@]} -ge 20 && ${fields[19]} == "${OWNER_STARTTIME}" ]]
+  [[ ${#fields[@]} -ge 20 && ${fields[0]} != Z && ${fields[19]} == "${OWNER_STARTTIME}" ]]
 }
 
 write_status() {
@@ -74,11 +74,12 @@ process_matches || {
   exit 1
 }
 
+exec 8>>"${LOCK_PATH}.gate"
 exec 9>>"${LOCK_PATH}"
 
 while process_matches; do
-  if ! flock -n 9; then
-    sleep "${RETRY_SECONDS}"
+  if ! flock -n 8 || ! flock -n 9; then
+    sleep "${RETRY_SECONDS}" 8>&- 9>&-
     continue
   fi
   if compgen -G "${LOCK_PATH}.claims/*.claim" >/dev/null; then
@@ -89,21 +90,25 @@ while process_matches; do
   if [[ ${NODES} == 1 ]]; then
     process_matches || { write_status owner-gone; exit 1; }
     write_status acquired
-    while process_matches; do sleep 2; done
+    while process_matches; do sleep 2 8>&- 9>&-; done
     exit 0
   fi
 
   coproc REMOTE_LEASE {
     ssh -T -o BatchMode=yes -o ConnectTimeout=10 \
-      "${WORKER_SSH_HOST}" "${REMOTE_HOLDER_PATH}"
+      -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+      "${WORKER_SSH_HOST}" "${REMOTE_HOLDER_PATH} --wait"
   }
   remote_read_fd=${REMOTE_LEASE[0]}
   remote_write_fd=${REMOTE_LEASE[1]}
   remote_pid=${REMOTE_LEASE_PID}
 
   remote_status=
-  if IFS= read -r -t 20 -u "${remote_read_fd}" remote_status \
-      && [[ ${remote_status} == acquired ]]; then
+  while process_matches && kill -0 "${remote_pid}" 2>/dev/null; do
+    if IFS= read -r -t 1 -u "${remote_read_fd}" remote_status; then break; fi
+    [[ -z ${remote_status} ]] || break
+  done
+  if [[ ${remote_status} == acquired ]]; then
     process_matches || {
       write_status owner-gone
       exit 1
@@ -120,7 +125,7 @@ while process_matches; do
         kill -TERM "${OWNER_PID}" 2>/dev/null || true
         exit 1
       fi
-      sleep 2
+      sleep 2 8>&- 9>&-
     done
     exit 0
   fi
@@ -131,7 +136,7 @@ while process_matches; do
     exit 1
   fi
   flock -u 9
-  sleep "${RETRY_SECONDS}"
+  sleep "${RETRY_SECONDS}" 8>&- 9>&-
 done
 
 write_status owner-gone

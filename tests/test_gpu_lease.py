@@ -273,7 +273,10 @@ class LeaseTest(unittest.TestCase):
                 env.pop("AMD_CI_NODES")
             else:
                 env["AMD_CI_NODES"] = nodes
-            with self.subTest(nodes=nodes), self.assertRaisesRegex(ValueError, "resources.nodes=1"):
+            with (
+                self.subTest(nodes=nodes),
+                self.assertRaisesRegex(ValueError, "resources.nodes=1"),
+            ):
                 github_input(bad, grant)
         message["args"]["services"] = [{"image": "redis"}]
         with self.assertRaises(ValueError):
@@ -486,6 +489,141 @@ class LeaseTest(unittest.TestCase):
                             child.kill()
                             child.wait()
                     holder.stderr.close()
+
+    def test_exclusive_waiter_blocks_shared_renewal_and_cancel_reopens_gate(self):
+        for holder_kind in ("host", "cluster", "remote"):
+            with self.subTest(holder=holder_kind):
+                first = self.acquire(1)
+                ready = self.root / "waiting.ready"
+                ready.unlink(missing_ok=True)
+                repo = Path(__file__).resolve().parents[1]
+                if holder_kind == "cluster":
+                    script = self.root / "cluster.sh"
+                    script.write_text(
+                        (repo / "buildkite/hold-cluster-lease.sh")
+                        .read_text()
+                        .replace("/run/lock/amd-ci-gpu.lock", self.config["host_lock"])
+                        .replace("RETRY_SECONDS=10", "RETRY_SECONDS=0.1")
+                    )
+                    args = [
+                        "bash",
+                        str(script),
+                        str(os.getpid()),
+                        start_time(os.getpid()),
+                        str(ready),
+                        "1",
+                    ]
+                elif holder_kind == "remote":
+                    args = [
+                        "bash",
+                        str(repo / "shared/hold-remote-lease.sh"),
+                        "--wait",
+                        "--lock-path",
+                        self.config["host_lock"],
+                    ]
+                else:
+                    args = [
+                        "bash",
+                        str(EXCLUSIVE_HOLDER),
+                        "--lock-path",
+                        self.config["host_lock"],
+                        str(os.getpid()),
+                        start_time(os.getpid()),
+                        str(ready),
+                        "10",
+                    ]
+                waiter = subprocess.Popen(
+                    args, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+                )
+                try:
+                    until = time.monotonic() + 3
+                    while time.monotonic() < until:
+                        probe = lock(self.config["host_lock"] + ".gate", fcntl.LOCK_SH)
+                        if probe is None:
+                            break
+                        os.close(probe)
+                        time.sleep(0.02)
+                    else:
+                        self.fail("exclusive waiter did not close admission gate")
+                    # Spare GPUs cannot let a restarted listener bypass the waiter.
+                    self.assertIsNone(self.pool.acquire(1))
+                    if holder_kind == "remote":
+                        waiter.stdin.close()  # lost coordinator while waiting
+                    else:
+                        first.release(True)
+                        until = time.monotonic() + 3
+                        while not ready.exists() and time.monotonic() < until:
+                            time.sleep(0.02)
+                        self.assertTrue(ready.exists())
+                        self.assertEqual(ready.read_text().strip(), "acquired")
+                        self.assertIsNone(self.pool.acquire(1))
+                        waiter.terminate()
+                    waiter.wait(timeout=3)
+                    until = time.monotonic() + 3
+                    renewal = None
+                    while renewal is None and time.monotonic() < until:
+                        renewal = self.pool.acquire(1)
+                        time.sleep(0.02)
+                    self.assertIsNotNone(renewal)
+                    self.assertEqual(first.path.exists(), holder_kind == "remote")
+                    renewal.release(True)
+                finally:
+                    if waiter.poll() is None:
+                        waiter.kill()
+                        waiter.wait()
+                    waiter.stdout.close()
+                    waiter.stdin.close()
+                    if first.descriptors:
+                        first.release(True)
+
+    def test_timeout_accepts_receipt_written_during_owner_shutdown(self):
+        docker = self.root / "docker"
+        docker.write_text("#!/bin/sh\nexit 0\n")
+        docker.chmod(0o755)
+        ready = self.root / "timeout-ready"
+        armed = self.root / "armed"
+        owner_code = (
+            "import signal,time,json,sys; from pathlib import Path; "
+            "ready=Path(sys.argv[1]); "
+            "signal.signal(signal.SIGTERM, lambda *_: "
+            "(time.sleep(1), Path(json.loads(ready.read_text())['lease']).with_suffix('.finished').touch(), sys.exit(0))); "
+            "Path(sys.argv[2]).touch(); time.sleep(30)"
+        )
+        owner = subprocess.Popen(
+            [sys.executable, "-c", owner_code, str(ready), str(armed)]
+        )
+        holder = None
+        try:
+            until = time.monotonic() + 3
+            while not armed.exists() and time.monotonic() < until:
+                time.sleep(0.02)
+            self.assertTrue(armed.exists())
+            config = dict(self.config, max_lease_seconds=1)
+            code = "from gpu_lease import *; import json,sys; sys.exit(supervise(Pool(json.loads(sys.argv[1])),1,2,None,(int(sys.argv[2]),sys.argv[3]),sys.argv[4]))"
+            holder = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    code,
+                    json.dumps(config),
+                    str(owner.pid),
+                    start_time(owner.pid),
+                    str(ready),
+                ],
+                env=dict(
+                    os.environ,
+                    PYTHONPATH=sys.path[0],
+                    PATH=str(self.root) + ":" + os.environ["PATH"],
+                ),
+            )
+            self.assertEqual(holder.wait(timeout=6), 124)
+            owner.wait(timeout=2)
+            self.assertFalse(list(self.pool.state.glob("*.claim")))
+        finally:
+            for child in (owner, holder):
+                if child and child.poll() is None:
+                    child.kill()
+                    child.wait()
 
     def test_reserved_window_boundaries(self):
         def at(hour, minute=0):

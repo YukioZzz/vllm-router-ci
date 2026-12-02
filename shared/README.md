@@ -29,12 +29,19 @@ also use private networking; the RDMA adapter uses host networking with a
 reserved port block and one exclusively leased NIC per node. Tests use
 runtime-local device numbers. Runner names and workspaces must be unique.
 
-All clients use the same host lock and inventory. Claims live under
+All updated clients use the same host lock, `<host_lock>.gate` and inventory.
+An exclusive waiter holds the gate while existing shared leases drain. Shared
+allocation briefly passes the gate before taking the host lock. This prevents
+new shared leases from bypassing that waiter; it is not FIFO scheduling.
+Paired exclusive jobs acquire A then B and retain A while B drains; all paired
+callers must use that order. Cancellation releases both gates with their holders.
+Create the gate on both hosts with the same ownership/access as the host lock
+before switching holders; never replace either inode while clients are active. Claims live under
 `<host_lock>.claims`. Normal completion removes only job-labelled containers,
 waits for the allocated GPU counters to return to measured idle baselines, then
 removes claims. Cleanup uses `com.buildkite.job-id` for the Docker plugin and
 `amd-ci-lease` for Actions. Buildkite also requires its pre-exit receipt before
-bootstrap termination. PID disappearance or low VRAM alone is insufficient.
+confirming bootstrap termination. PID disappearance or low VRAM alone is insufficient.
 
 Missing telemetry, failed cleanup, interrupted bootstrap or supervisor SIGKILL
 retains claims for operator inspection. There is no GPU reset or stale-claim
@@ -59,10 +66,10 @@ until then, including on independently deployed SMG admission.
 
 1. Deploy host-scope support (#12) without changing SMG. Old Router callers keep
    paired admission; the scope-declaring Router change can merge independently.
-2. Deploy the [managed exclusive preclaim](../github-actions/preclaim/README.md)
-   through its staged release, native qualification and drained activation steps.
-   This is part of the infra rollout, not a dependency on an SMG workflow PR.
-   Preserve terminal recovery records.
+2. Qualify the deployed SMG exclusive preclaim with its maintainer in a separate
+   change. Its source import is outside this PR. Every exclusive entry and
+   recovery path must reject retained claims and participate in the admission
+   gate before shared work is activated. Preserve terminal recovery records.
 3. Install shared infrastructure in an inactive versioned directory first.
    Wire shared admission only after those host prerequisites pass.
    Do not activate shared runner services before qualification. Existing exclusive callers keep their current interfaces.
@@ -87,19 +94,19 @@ as a shared-GPU deployment step. That command is fresh-host bootstrap only.
 The shared runner entry point rejects the existing SMG root (including symlink
 aliases and subdirectories) and inherited job hooks or hook settings in `.env`.
 
-Before enabling shared jobs, infrastructure must install and qualify claim
-rejection in every exclusive admission path. The existing SMG preclaim is now
-maintained in [github-actions/preclaim](../github-actions/preclaim/README.md),
-including its recovery code and release procedure. It takes the exclusive lock
-before Listener startup; the job-start hook verifies that same lease. Do not
-substitute the fresh-host bootstrap holder for this lifecycle.
+Before enabling shared jobs, qualify claim rejection and the admission gate in
+**every** exclusive entry, including deployed SMG preclaim/recovery. This PR
+updates the repository holders, not the separately deployed SMG lifecycle.
+That lifecycle takes the exclusive lock before Listener startup; its job-start
+hook verifies the same lease. Do not substitute fresh-host bootstrap for it.
+Unqualified production preclaim remains a deployment blocker even after merge.
 
 Coexistence preserves mutual exclusion, not identical queue latency: jobs still
 contend for the same physical GPUs. After host acceptance, Router and SMG can
 opt in independently without further patches to the old exclusive entry.
 
 1. Arrange an idle rollout window without stopping other jobs. Inspect active
-   service sources and complete the managed preclaim deployment on both hosts.
+   service sources and qualify the separate preclaim change on both hosts.
    Every exclusive path must reject remaining claims after obtaining the host
    lock. Repository merge alone does not update running services.
 2. Install `shared/`, `buildkite/` and `github-actions/` under
@@ -127,6 +134,12 @@ Install the complete shared release under `/usr/local/lib/amd-ci` before switchi
 hooks. Drain existing bootstraps, back up and inspect all active hooks; reconcile
 any extra cleanup hooks rather than overwriting them. Never retain unscoped
 whole-host cleanup for a shared job. Roll out pre-command/pre-exit as one set.
+Set the deployed agent's `cancel-grace-period=60` (as in
+`coordinator-agent.cfg`) during the drained upgrade and verify its effective
+configuration. The lease supervisor allows the same 60 seconds for bootstrap
+shutdown before checking pre-exit's receipt; node holders allow that interval
+before their own deadline. Missing receipts still quarantine claims. Qualify
+cancellation through a real agent/plugin, not just by signalling the supervisor.
 Keep the current agent count during installation. After isolation/cancellation
 acceptance, provision at least two concurrent agent slots on this same queue,
 with distinct agent identities and checkout directories; `spawn=1` serializes
@@ -221,7 +234,9 @@ Jobs declare `resources: {nodes: 1, gpus_per_node: N}`; the Actions reusable
 workflow passes `AMD_CI_NODES=1` and `AMD_CI_GPU_COUNT=N` to the container hook.
 The hook rejects other node counts before creating the container. Jobs supply
 an image without Docker options, ports or user mounts. Inventory supplies `/models`. Docker actions and service containers
-are rejected on this lane. An unassigned listener stops after 15 minutes.
+are rejected on this lane. An unassigned listener stops after 60 seconds.
+An exclusive waiter holds the gate, so a restarted listener cannot reacquire
+until the exclusive lease ends. Active jobs retain their normal lease budget.
 Dedicated runner admission requires the entire lease plus cleanup to fit outside the existing
 05:00–06:30 UTC Router reservation. Waiting listeners can reserve idle capacity;
 a queue-aware dispatcher is outside this change. This is not the deployed

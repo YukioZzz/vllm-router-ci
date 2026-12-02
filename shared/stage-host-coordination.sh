@@ -63,10 +63,10 @@ install -o root -g root -m 0755 \
 install -o root -g root -m 0755 \
   "${ROOT_DIR}/github-actions/job-completed.sh" "${HOOK_DIR}/job-completed.sh"
 
-touch "${LOCK_PATH}"
-chown root:root "${LOCK_PATH}"
-chmod 0666 "${LOCK_PATH}"
-printf 'f %s 0666 root root -\n' "${LOCK_PATH}" >"${TMPFILES_PATH}"
+touch "${LOCK_PATH}" "${LOCK_PATH}.gate"
+chown root:root "${LOCK_PATH}" "${LOCK_PATH}.gate"
+chmod 0666 "${LOCK_PATH}" "${LOCK_PATH}.gate"
+printf 'f %s 0666 root root -\n' "${LOCK_PATH}" "${LOCK_PATH}.gate" >"${TMPFILES_PATH}"
 chmod 0644 "${TMPFILES_PATH}"
 
 set_runner_env() {

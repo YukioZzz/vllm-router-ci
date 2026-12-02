@@ -112,15 +112,15 @@ class JobLeaseTest(unittest.TestCase):
     def claims(self, host):
         return list(Path(self.configs[host]["host_lock"] + ".claims").glob("*.claim"))
 
-    def coordinator(self, count=1, commands=None):
-        owner = subprocess.Popen(["sleep", "30"])
+    def coordinator(self, count=1, commands=None, owner_command=None, lease_seconds=8):
+        owner = subprocess.Popen(owner_command or ["sleep", "30"])
         self.addCleanup(
             lambda: (owner.terminate(), owner.wait()) if owner.poll() is None else None
         )
         ready = self.root / "ready.json"
         config = {
             "worker_ssh_host": "test-worker",
-            "max_lease_seconds": 8,
+            "max_lease_seconds": lease_seconds,
             "drain_seconds": 1,
         }
         if commands is None:
@@ -215,7 +215,8 @@ class JobLeaseTest(unittest.TestCase):
         commands = [self.node_command(host) for host in range(2)]
         marker = self.root / "second-host-contacted"
         commands[1][2] = commands[1][2].replace(
-            "sys.exit(", "from pathlib import Path; Path(sys.argv[4]).touch(); sys.exit("
+            "sys.exit(",
+            "from pathlib import Path; Path(sys.argv[4]).touch(); sys.exit(",
         )
         commands[1].append(str(marker))
         owner, proc, ready = self.coordinator(commands=commands)
@@ -240,6 +241,56 @@ class JobLeaseTest(unittest.TestCase):
         owner.terminate()
         owner.wait()
         self.assertEqual(proc.wait(timeout=5), 0)
+
+    def test_timeout_collects_late_receipt_before_releasing_both_nodes(self):
+        ready = self.root / "ready.json"
+        code = (
+            "import signal,time,json,sys; from pathlib import Path; "
+            "ready=Path(sys.argv[1]); "
+            "signal.signal(signal.SIGTERM, lambda *_: "
+            "(time.sleep(1), Path(json.loads(ready.read_text())['job_lease']).with_suffix('.finished').touch(), sys.exit(0))); "
+            "time.sleep(30)"
+        )
+        # Equal node/job budgets exercise node shutdown headroom as well.
+        commands = [self.node_command(host, seconds=1) for host in range(2)]
+        for command in commands:
+            command[2] = command[2].replace(
+                "node_lease.host_identity=",
+                "node_lease.OWNER_GRACE_SECONDS=0; node_lease.host_identity=",
+            )
+        # A slow first cleanup must not delay sending release to the second node.
+        commands[0][2] = commands[0][2].replace(
+            "sys.exit(",
+            "import time; cleanup=node_lease.cleanup_resources; node_lease.cleanup_resources=lambda lease:(time.sleep(6),cleanup(lease)); sys.exit(",
+        )
+        owner, proc, ready = self.coordinator(
+            commands=commands,
+            owner_command=[sys.executable, "-c", code, str(ready)],
+            lease_seconds=1,
+        )
+        self.assertEqual(proc.wait(timeout=12), 124)
+        owner.wait(timeout=2)
+        self.assertFalse(self.claims(0) + self.claims(1))
+
+    def test_busy_backoff_reduces_attempts_and_remains_cancellable(self):
+        busy = Pool(self.configs[1]).acquire(2)
+        self.addCleanup(lambda: busy.release(True) if busy.descriptors else None)
+        attempts = self.root / "attempts"
+        commands = [self.node_command(host) for host in range(2)]
+        commands[1][2] = commands[1][2].replace(
+            "sys.exit(",
+            "from pathlib import Path; f=open(sys.argv[4],'a'); f.write('attempt\\n'); f.close(); sys.exit(",
+        )
+        commands[1].append(str(attempts))
+        owner, proc, ready = self.coordinator(commands=commands)
+        eventually(attempts.exists)
+        time.sleep(3.5)
+        self.assertLessEqual(len(attempts.read_text().splitlines()), 3)
+        self.assertFalse(self.claims(0))
+        proc.terminate()
+        self.assertEqual(proc.wait(timeout=2), 130)
+        self.assertTrue(busy.path.exists())
+        self.assertFalse(ready.exists())
 
     def test_remote_holder_death_stops_job_and_retains_both_claims(self):
         owner, proc, ready = self.coordinator()

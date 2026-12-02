@@ -19,7 +19,7 @@ import time
 import uuid
 from pathlib import Path
 
-from gpu_lease import atomic_json, start_time
+from gpu_lease import atomic_json, finish_owner, start_time
 from node_lease import inventory
 
 
@@ -54,7 +54,7 @@ class Peer:
 
     def close(self, finished, timeout):
         try:
-            if self.process.poll() is None:
+            if self.process.poll() is None and not self.process.stdin.closed:
                 self.send({"action": "release", "finished": finished})
                 self.process.stdin.close()
             return self.process.wait(timeout=timeout) == 0
@@ -128,6 +128,7 @@ def supervise(config, count, owner, ready, wait_seconds=21600, peer_commands=Non
     peers, published, clean = [], False, False
     rc = 1
     deadline = time.monotonic() + wait_seconds
+    retry_seconds = 1
     commands_to_run = (
         peer_commands if peer_commands is not None else commands(config, count)
     )
@@ -164,7 +165,11 @@ def supervise(config, count, owner, ready, wait_seconds=21600, peer_commands=Non
             # Busy is exit 75; only prepared peers need a successful cleanup.
             if not results[0] and len(results) > 1:
                 raise RuntimeError("partial allocation cleanup failed")
-            time.sleep(1)
+            # No claims or peer channels are held during bounded backoff.
+            until = min(deadline, time.monotonic() + retry_seconds)
+            while alive() and time.monotonic() < until:
+                time.sleep(min(0.2, max(0, until - time.monotonic())))
+            retry_seconds = min(30, retry_seconds * 2)
         else:
             return 130 if stopping else 75
         if not alive():
@@ -193,27 +198,22 @@ def supervise(config, count, owner, ready, wait_seconds=21600, peer_commands=Non
             if any(peer.process.poll() is not None for peer in peers):
                 raise RuntimeError("a node holder exited during the job")
             time.sleep(0.2)
-        clean = (
-            start_time(owner[0]) != owner[1]
-            and manifest.with_suffix(".finished").exists()
-        )
-        rc = 0 if clean else 1
+        rc = 130 if stopping else (0 if not alive() else 124)
     finally:
-        if published and start_time(owner[0]) == owner[1]:
-            try:
-                os.kill(owner[0], signal.SIGTERM)
-                until = time.monotonic() + 10
-                while start_time(owner[0]) == owner[1] and time.monotonic() < until:
-                    time.sleep(0.1)
-                if start_time(owner[0]) == owner[1]:
-                    os.kill(owner[0], signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        if published:
+            clean = finish_owner(owner, manifest.with_suffix(".finished"))
+        for peer in peers:
+            if peer.process.poll() is None:
+                try:
+                    peer.send({"action": "release", "finished": clean or not published})
+                    peer.process.stdin.close()
+                except (BrokenPipeError, OSError):
+                    pass  # close() still verifies each holder's exit status.
         results = [
             peer.close(clean or not published, config["drain_seconds"] + 100)
             for peer in peers
         ]
-        if results and not all(results):
+        if (published and not clean) or (results and not all(results)):
             rc = 1
             print(
                 "Node cleanup uncertain; claims retained for operator inspection",
