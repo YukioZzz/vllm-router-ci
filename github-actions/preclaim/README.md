@@ -45,8 +45,8 @@ activation.
 
 ## Infra deployment
 
-This is an operator runbook, not an automatic rollout. Keep shared consumer
-flags disabled until infrastructure acceptance below is complete.
+This is an operator runbook, not an automatic rollout. Do not merge shared consumer declarations until infrastructure acceptance below
+is complete.
 
 1. Inspect each host's active service `ExecStart`, drop-ins, job hooks and
    protected profile. For the first migration, compare **all four** active
@@ -103,12 +103,12 @@ legacy SMG still completes normally, and shared canaries prove isolation and
 cleanup. See [shared admission](../../shared/README.md) for the per-client and
 paired GPU/NIC checks. Source tests or PR merge alone do not satisfy this gate.
 
-After that, Router can enable `ROCM_SHARED_GPUS=1` and SMG can enable
-`SMG_AMD_SHARED_GPUS=true` independently. Neither requires another host patch or
+After that, Router and SMG can independently merge jobs declaring `resources`.
+Declarations default to sharing; `exclusive: true` keeps whole-host admission. Neither requires another host patch or
 the other consumer's PR. Existing undeclared Router jobs remain two-host
 exclusive; existing SMG exclusive registrations keep their current behavior.
 
-Rollback a consumer by disabling its flag. Keep host claim guards installed.
+Roll back a consumer by setting `exclusive: true` or reverting its declaration. Keep host claim guards installed.
 Reverting the infrastructure guard itself requires draining **all** shared work
 and resolving claims first; restoring old profiles or receipt hashes is not a
 substitute for cleanup.
