@@ -36,6 +36,9 @@ jobs:
       - name: Test Buildkite host scope
         run: python3 -m unittest discover -s tests -p test_host_scope.py
 
+      - name: Test unified Buildkite admission
+        run: python3 -m unittest discover -s tests -p test_admission_dispatch.py -v
+
       - name: Test existing SMG compatibility
         run: python3 -m unittest discover -s tests -p test_smg_compatibility.py -v
 

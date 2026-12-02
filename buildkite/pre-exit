@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install alongside shared-gpu-pre-command, never in the legacy agent hook dir.
+# Unified completion hook: exclusive jobs have no GPU grant and are a no-op.
 set -Eeuo pipefail
 [[ -n ${AMD_CI_GPU_LEASE:-}${AMD_CI_JOB_LEASE:-} ]] || exit 0
 python3 - <<'PY'

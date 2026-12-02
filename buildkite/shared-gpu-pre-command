@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Agent hook for the NEW shared queue only. Do not replace the paired hook.
+# Shared implementation sourced by the unified pre-command hook.
 set -Eeuo pipefail
 
 readonly lease_root=/usr/local/lib/amd-ci
