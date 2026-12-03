@@ -151,8 +151,6 @@ def main():
     grant = load_grant(os.environ["AMD_CI_GPU_LEASE"])
     if sys.argv[1:] == ["github"]:
         message = github_input(json.load(sys.stdin), grant)
-        if message["command"] == "prepare_job":
-            Path(os.environ["AMD_CI_GPU_LEASE"]).with_suffix(".started").touch()
         json.dump(message, sys.stdout)
     elif sys.argv[1:] == ["buildkite"]:
         for key, value in buildkite_env(grant, os.environ).items():

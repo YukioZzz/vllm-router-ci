@@ -31,5 +31,5 @@ export ACTIONS_RUNNER_CONTAINER_HOOKS=/usr/local/lib/amd-ci/github-actions/gpu-c
 export ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true
 cd "${runner_root}"
 exec python3 /usr/local/lib/amd-ci/shared/gpu_lease.py \
-  --count "$1" --avoid-router-window --idle-seconds 60 \
+  --count "$1" --avoid-router-window \
   -- ./bin/Runner.Listener run --once

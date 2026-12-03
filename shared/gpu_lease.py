@@ -290,7 +290,6 @@ def supervise(
     owner,
     ready,
     avoid_window=False,
-    idle_seconds=0,
     buildkite_job_id=None,
 ):
     stopping = False
@@ -336,16 +335,9 @@ def supervise(
         if command:
             child = subprocess.Popen(command, env=env, start_new_session=True)
         deadline = time.monotonic() + pool.config["max_lease_seconds"]
-        idle_deadline = time.monotonic() + idle_seconds if idle_seconds else deadline
         while alive() and time.monotonic() < deadline:
             if child and child.poll() is not None:
                 rc = child.returncode
-                break
-            if (
-                time.monotonic() >= idle_deadline
-                and not lease.path.with_suffix(".started").exists()
-            ):
-                rc = 124
                 break
             time.sleep(0.2)
         else:
@@ -369,7 +361,6 @@ def supervise(
             print(f"GPU lease cleanup failed: {type(exc).__name__}", file=sys.stderr)
         finally:
             lease.release(clean)
-            lease.path.with_suffix(".started").unlink(missing_ok=True)
             lease.path.with_suffix(".finished").unlink(missing_ok=True)
             if not clean:
                 print(
@@ -388,7 +379,6 @@ def main():
     parser.add_argument("--owner-start")
     parser.add_argument("--ready")
     parser.add_argument("--avoid-router-window", action="store_true")
-    parser.add_argument("--idle-seconds", type=int, default=0)
     parser.add_argument("--buildkite-job-id")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -397,8 +387,6 @@ def main():
         parser.error("provide a command OR an owner PID; wait must be 1..21600 seconds")
     if args.owner_pid and (not args.owner_start or not args.ready):
         parser.error("owner mode requires --owner-start and --ready")
-    if not 0 <= args.idle_seconds <= 900:
-        parser.error("idle-seconds must be 0..900")
     config_path = Path(args.config)
     if config_path.stat().st_uid != 0 or config_path.stat().st_mode & 0o022:
         parser.error("inventory must be root-owned and not group/world writable")
@@ -413,7 +401,6 @@ def main():
         owner,
         args.ready,
         args.avoid_router_window,
-        args.idle_seconds,
         args.buildkite_job_id,
     )
 

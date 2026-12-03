@@ -234,9 +234,12 @@ Jobs declare `resources: {nodes: 1, gpus_per_node: N}`; the Actions reusable
 workflow passes `AMD_CI_NODES=1` and `AMD_CI_GPU_COUNT=N` to the container hook.
 The hook rejects other node counts before creating the container. Jobs supply
 an image without Docker options, ports or user mounts. Inventory supplies `/models`. Docker actions and service containers
-are rejected on this lane. An unassigned listener stops after 60 seconds.
+are rejected on this lane. The listener and its job share `max_lease_seconds`.
+There is no separate idle timeout: container preparation happens after action
+downloads and cannot identify whether a listener has accepted work. An unused
+listener may hold GPUs for the full lease (90 minutes in the example inventory).
 An exclusive waiter holds the gate, so a restarted listener cannot reacquire
-until the exclusive lease ends. Active jobs retain their normal lease budget.
+until the exclusive lease ends.
 Dedicated runner admission requires the entire lease plus cleanup to fit outside the existing
 05:00–06:30 UTC Router reservation. Waiting listeners can reserve idle capacity;
 a queue-aware dispatcher is outside this change. This is not the deployed
@@ -276,6 +279,7 @@ Tests use real Linux locks/processes, temporary telemetry and a stub Docker CLI.
 They allocate no GPUs and do not modify host admission.
 
 To check the actual client argument/protocol boundary as well, put Node on PATH,
+optionally set `AMD_CI_TEST_BUILDKITE_AGENT` to the native agent binary,
 set `AMD_CI_TEST_DOCKER_PLUGIN` to a v5.14.0 plugin checkout and
 `AMD_CI_TEST_ACTIONS_HOOK` to the pinned built Docker hook, then run:
 
@@ -283,6 +287,8 @@ set `AMD_CI_TEST_DOCKER_PLUGIN` to a v5.14.0 plugin checkout and
 python3 -m unittest discover -s tests -p test_container_clients.py -v
 ```
 
+The failure-cleanup case runs in CPU CI with a synchronous bootstrap fixture;
+the optional native agent case checks its real export/pre-exit behavior.
 These tests execute the unmodified clients with a stub Docker CLI; they still
 do not replace the live concurrent-container canary.
 

@@ -18,11 +18,11 @@ done
 (( owner > 1 )) || { echo 'ERROR: no Buildkite bootstrap owner' >&2; exit 1; }
 ready_dir=$(mktemp -d)
 holder=
-acquired=false
+grant_known=false
 cleanup_wait() {
-  if [[ ${acquired} != true && -n ${holder} ]]; then
+  if [[ ${grant_known} != true && -n ${holder} ]]; then
     kill -TERM "${holder}" 2>/dev/null || true
-    wait "${holder}" 2>/dev/null || true
+    # The holder follows this bootstrap; waiting here blocks its pre-exit.
   fi
   rm -f "${ready_dir}/ready.json" "${ready_dir}/ready.tmp"
   # Keep the supervisor log after the hook returns; it can report quarantine.
@@ -56,9 +56,20 @@ if [[ ${AMD_CI_NODES:?shared jobs must declare nodes} == 2 ]]; then
 else
   export AMD_CI_GPU_LEASE
   AMD_CI_GPU_LEASE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["lease"])' "${ready_dir}/ready.json")
-  policy=$(python3 "${lease_root}/shared/container_policy.py" buildkite)
-  eval "${policy}"
 fi
-acquired=true
+# The grant is known locally. Let its holder observe bootstrap completion
+# instead of killing the bootstrap from its own synchronous hook.
+grant_known=true
+if [[ ${AMD_CI_NODES} == 1 ]]; then
+  if policy=$(python3 "${lease_root}/shared/container_policy.py" buildkite); then
+    eval "${policy}"
+  else
+    status=$?
+    # Failed hooks do not propagate exports to Buildkite's later pre-exit.
+    # No command has run: reuse completion locally for this unused grant.
+    "${lease_root}/buildkite/pre-exit"
+    exit "${status}"
+  fi
+fi
 # The holder outlives this hook and owns cleanup until bootstrap termination.
 echo "Acquired shared GPU lease (${AMD_CI_NODES:?shared jobs must declare nodes} nodes, ${AMD_CI_GPU_COUNT} GPUs per node)"

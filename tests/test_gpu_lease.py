@@ -229,6 +229,59 @@ class LeaseTest(unittest.TestCase):
                 child.kill()
                 child.wait()
 
+    def test_runner_initialization_uses_total_lease_budget(self):
+        repo = Path(__file__).resolve().parents[1]
+        runner = self.root / "runner"
+        (runner / "bin").mkdir(parents=True)
+        completed = self.root / "initialized"
+        listener = runner / "bin/Runner.Listener"
+        listener.write_text(f"#!/bin/sh\nsleep 2\ntouch {completed}\n")
+        listener.chmod(0o755)
+        hook = self.root / "hook.js"
+        hook.touch()
+        entry = self.root / "shared-runner.sh"
+        entry.write_text((repo / "github-actions/shared-gpu-runner.sh").read_text())
+        config = self.root / "pool.json"
+        # Inject only inventory/calendar and scaled timing; execute the real
+        # entrypoint's command with the real allocator/supervisor/processes.
+        driver = self.root / "python3"
+        driver.write_text(
+            f"#!{sys.executable}\n"
+            "import json,sys; from gpu_lease import Pool,supervise\n"
+            f"pool=Pool(json.load(open({str(config)!r})))\n"
+            "args=sys.argv[2:]; command=args[args.index('--')+1:]\n"
+            "kwargs={'idle_seconds':1} if '--idle-seconds' in args else {}\n"
+            "sys.exit(supervise(pool,1,2,command,None,None,**kwargs))\n"
+        )
+        driver.chmod(0o755)
+        docker = self.root / "docker"
+        docker.write_text("#!/bin/sh\nexit 0\n")
+        docker.chmod(0o755)
+        env = {
+            k: v for k, v in os.environ.items() if not k.startswith("ACTIONS_RUNNER_")
+        }
+        env.update(
+            PATH=str(self.root) + ":" + os.environ["PATH"],
+            PYTHONPATH=sys.path[0],
+            AMD_CI_DOCKER_HOOK=str(hook),
+        )
+        for budget, expected in ((5, 0), (1, 124)):
+            with self.subTest(budget=budget):
+                completed.unlink(missing_ok=True)
+                config.write_text(
+                    json.dumps(dict(self.config, max_lease_seconds=budget))
+                )
+                result = subprocess.run(
+                    ["bash", str(entry), "1", str(runner)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=9,
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertEqual(completed.exists(), expected == 0)
+                self.assertFalse(list(self.pool.state.glob("*.claim")))
+
     def test_github_policy_scopes_devices_and_preserves_input(self):
         grant = self.acquire(2).grant
         message = {
