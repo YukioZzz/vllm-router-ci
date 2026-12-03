@@ -41,18 +41,22 @@ def run(message, node):
     native = None
     ready = None
     prepared = False
+    phase = "request validation"
     try:
         if command == "prepare_job":
             if lease_path:
                 raise ValueError("job already has a GPU lease")
             count = github_request(message)
+            phase = "runner registration"
             if str(count) != os.environ.get("AMD_CI_RUNNER_GPU_COUNT"):
                 raise ValueError("job GPU count does not match the runner registration")
             response = Path(message["responseFile"])
+            phase = "Worker ownership"
             owner_pid, owner_start = worker_owner()
             directory = Path(tempfile.mkdtemp(prefix="amd-ci-actions-"))
             ready = directory / "ready.json"
             print(f"GPU admission log: {directory / 'holder.log'}", file=sys.stderr)
+            phase = "GPU admission (see holder log)"
             with (directory / "holder.log").open("wb") as log:
                 holder = subprocess.Popen(
                     [
@@ -69,6 +73,12 @@ def run(message, node):
                         "--avoid-router-window",
                     ],
                     stdin=subprocess.DEVNULL,
+                    # Runner's finalizer kills tracked job processes before
+                    # Worker exits. Only this owner-bound supervisor must survive
+                    # that sweep to verify cleanup and release the claims.
+                    env={
+                        k: v for k, v in os.environ.items() if k != "RUNNER_TRACKING_ID"
+                    },
                     stdout=log,
                     stderr=log,
                     start_new_session=True,
@@ -86,8 +96,10 @@ def run(message, node):
                 return 0
             raise ValueError("missing Actions GPU lease state")
 
+        phase = "lease state"
         grant = load_grant(lease_path)
         payload = github_input(message, grant)
+        phase = "native container hook"
         native = subprocess.Popen(
             [node, delegate],
             stdin=subprocess.PIPE,
@@ -108,6 +120,13 @@ def run(message, node):
         elif command == "cleanup_job":
             Path(lease_path).with_suffix(".finished").touch()
         return 0
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        # Fixed phases identify the failing boundary without exposing payloads.
+        print(
+            f"Actions GPU hook failed during {phase}: {type(exc).__name__}",
+            file=sys.stderr,
+        )
+        return 1
     finally:
         # Stop native hook descendants before acknowledging failed startup.
         # The supervisor still waits for Worker exit, cleans labelled resources

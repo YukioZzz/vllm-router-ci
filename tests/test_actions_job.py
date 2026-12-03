@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import unittest
+import uuid
 
 import test_gpu_lease as fixtures
 import test_container_clients as clients
@@ -51,6 +52,7 @@ class ActionsJobTest(unittest.TestCase):
 const fs = require('fs');
 const {spawnSync} = require('child_process');
 const m = JSON.parse(fs.readFileSync(0, 'utf8'));
+if (!process.env.RUNNER_TRACKING_ID) process.exit(10);
 fs.appendFileSync(process.env.PHASES, m.command + '\\n');
 if (m.command === 'prepare_job') {
   spawnSync('docker', ['create', ...m.args.container.createOptions.split(' ')]);
@@ -85,6 +87,18 @@ for m in messages:
     child.communicate(json.dumps(m).encode())
     rc=rc or child.returncode
     if m['command']=='prepare_job' and child.returncode==0: state=json.loads(response.read_text())['state']
+if os.environ.get('TEST_RUNNER_FINALIZER'):
+    orphan=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'],start_new_session=True)
+    marker=('RUNNER_TRACKING_ID='+os.environ['RUNNER_TRACKING_ID']).encode()
+    killed=[]
+    for proc in Path('/proc').iterdir():
+        if not proc.name.isdigit() or int(proc.name)==os.getpid(): continue
+        try:
+            if marker in (proc/'environ').read_bytes().split(bytes([0])):
+                os.kill(int(proc.name),signal.SIGKILL); killed.append(int(proc.name))
+        except OSError: pass
+    orphan.wait(timeout=5)
+    (root/'sweep.json').write_text(json.dumps({'orphan':orphan.pid,'killed':killed}))
 sys.exit(rc)
 """)
         self.env.update(
@@ -94,6 +108,7 @@ sys.exit(rc)
             GITHUB_WORKSPACE=str(self.root),
             PHASES=str(self.root / "phases"),
             TMPDIR=str(self.root),
+            RUNNER_TRACKING_ID="test-" + uuid.uuid4().hex,
         )
 
     def launch(self):
@@ -153,6 +168,21 @@ sys.exit(rc)
         self.finish(self.launch(), expected=1)
         self.assertFalse(list(self.root.glob("amd-ci-actions-*")))
         self.assertFalse(self.log.exists())
+
+    def test_runner_finalizer_preserves_only_the_lease_supervisor(self):
+        self.env["TEST_RUNNER_FINALIZER"] = "1"
+        self.finish(self.launch())
+        sweep = json.loads((self.root / "sweep.json").read_text())
+        self.assertEqual(sweep["killed"], [sweep["orphan"]])
+
+    def test_registration_error_identifies_boundary_without_payload(self):
+        self.env["REQUEST_COUNT"] = "private-input-do-not-log"
+        worker = self.launch()
+        out, err = worker.communicate(timeout=20)
+        self.assertEqual(worker.returncode, 1)
+        self.assertIn(b"request validation", err)
+        self.assertNotIn(b"private-input-do-not-log", out + err)
+        self.assertFalse(list(self.root.glob("amd-ci-actions-*")))
 
     def test_cancel_while_waiting_does_not_touch_other_lease(self):
         other = self.acquire(4)
