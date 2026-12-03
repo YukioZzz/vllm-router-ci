@@ -1,0 +1,211 @@
+"""Real hook subprocesses and flock, with temporary inventory and stub Docker."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import unittest
+
+import test_gpu_lease as fixtures
+import test_container_clients as clients
+
+
+class ActionsJobTest(unittest.TestCase):
+    acquire = fixtures.LeaseTest.acquire
+
+    def setUp(self):
+        fixtures.LeaseTest.setUp(self)
+        self.config["max_lease_seconds"] = 30
+        repo = Path(__file__).resolve().parents[1]
+        self.runtime = self.root / "runtime"
+        for name in ("shared", "github-actions"):
+            shutil.copytree(repo / name, self.runtime / name)
+        config = self.root / "pool.json"
+        config.write_text(json.dumps(self.config))
+        source = self.runtime / "shared/gpu_lease.py"
+        source.write_text(
+            source.read_text()
+            .replace("/etc/amd-ci/gpu-pool.json", str(config))
+            .replace("OWNER_GRACE_SECONDS = 60", "OWNER_GRACE_SECONDS = 1")
+            .replace(
+                "config_path.stat().st_uid != 0",
+                "config_path.stat().st_uid != os.getuid()",
+            )
+            .replace(
+                "if avoid_window and not fits_router_window(",
+                "if False and not fits_router_window(",
+            )
+        )
+        self.log, self.env = clients.ContainerClientsTest.docker_stub(self)
+        docker = self.root / "docker"
+        docker.write_text(
+            docker.read_text() + "if sys.argv[1]=='ps': print('owned-container')\n"
+            "if sys.argv[1]=='rm' and __import__('os').environ.get('FAIL_CLEANUP'): sys.exit(9)\n"
+        )
+        delegate = self.root / "delegate.js"
+        delegate.write_text("""
+const fs = require('fs');
+const {spawnSync} = require('child_process');
+const m = JSON.parse(fs.readFileSync(0, 'utf8'));
+fs.appendFileSync(process.env.PHASES, m.command + '\\n');
+if (m.command === 'prepare_job') {
+  spawnSync('docker', ['create', ...m.args.container.createOptions.split(' ')]);
+  if (process.env.MODE === 'start-failure') process.exit(7);
+  if (process.env.MODE === 'cancel-start') {setInterval(() => {}, 1000);}
+  else fs.writeFileSync(m.responseFile, JSON.stringify({state:{container:'owned-container'},isAlpine:false}));
+} else if (m.state.container !== 'owned-container') process.exit(8);
+else if (m.command === 'cleanup_job' && process.env.MODE === 'cleanup-hook-failure') process.exit(9);
+""")
+        self.worker = self.root / "Runner.Worker"
+        self.worker.write_text("""
+import json,os,signal,subprocess,sys
+from pathlib import Path
+child=None
+def cancel(*args):
+    if child is not None: child.terminate()
+signal.signal(signal.SIGTERM,cancel)
+root=Path(sys.argv[1]); response=root/'response.json'
+response.touch()  # Runner creates the response file before invoking the hook.
+state={}
+messages=[{'command':'prepare_job','responseFile':str(response),'args':{'jobContainer':{
+  'image':'test-image','workingDirectory':'/__w','systemMountVolumes':[],
+  'environmentVariables':{'AMD_CI_NODES':'1','AMD_CI_GPU_COUNT':os.environ.get('REQUEST_COUNT','1')}}}},
+  {'command':'run_script_step','args':{'entryPoint':'bash','entryPointArgs':['-c','true'],
+    'workingDirectory':'/__w','environmentVariables':{}}},
+  {'command':'cleanup_job','args':{}}]
+rc=0
+for m in messages:
+    if rc and m['command'] != 'cleanup_job': continue
+    m['state']=state
+    child=subprocess.Popen(['node',str(root/'runtime/github-actions/gpu-container-hook.js')],stdin=subprocess.PIPE)
+    child.communicate(json.dumps(m).encode())
+    rc=rc or child.returncode
+    if m['command']=='prepare_job' and child.returncode==0: state=json.loads(response.read_text())['state']
+sys.exit(rc)
+""")
+        self.env.update(
+            AMD_CI_DOCKER_HOOK=str(delegate),
+            AMD_CI_RUNNER_GPU_COUNT="1",
+            RUNNER_NAME="test-shared-runner",
+            GITHUB_WORKSPACE=str(self.root),
+            PHASES=str(self.root / "phases"),
+            TMPDIR=str(self.root),
+        )
+
+    def launch(self):
+        process = subprocess.Popen(
+            [sys.executable, str(self.worker), str(self.root)],
+            env=self.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+
+        def reap():
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+
+        self.addCleanup(reap)
+        return process
+
+    def wait_for(self, predicate):
+        until = time.monotonic() + 8
+        while time.monotonic() < until:
+            if predicate():
+                return
+            time.sleep(0.05)
+        self.fail("condition not reached")
+
+    def finish(self, worker, expected=0, quarantined=False):
+        out, err = worker.communicate(timeout=20)
+        self.assertEqual(worker.returncode, expected, (out + err).decode())
+
+        def holders_stopped():
+            for path in self.pool.state.glob("*.json"):
+                try:
+                    grant = json.loads(path.read_text())
+                except FileNotFoundError:
+                    continue
+                if fixtures.start_time(grant["owner_pid"]) == grant["owner_start"]:
+                    return False
+            return True
+
+        self.wait_for(holders_stopped)
+        self.assertEqual(bool(list(self.pool.state.glob("*.claim"))), quarantined)
+
+    def test_prepare_exec_cleanup_carries_state_between_processes(self):
+        self.finish(self.launch())
+        self.assertEqual(
+            (self.root / "phases").read_text().splitlines(),
+            ["prepare_job", "run_script_step", "cleanup_job"],
+        )
+        state = json.loads((self.root / "response.json").read_text())["state"]
+        self.assertEqual(state["container"], "owned-container")
+        self.assertIn("amdCiGpuLease", state)
+
+    def test_invalid_request_never_starts_admission(self):
+        self.env["REQUEST_COUNT"] = "2"
+        self.finish(self.launch(), expected=1)
+        self.assertFalse(list(self.root.glob("amd-ci-actions-*")))
+        self.assertFalse(self.log.exists())
+
+    def test_cancel_while_waiting_does_not_touch_other_lease(self):
+        other = self.acquire(4)
+        worker = self.launch()
+        self.wait_for(lambda: bool(list(self.root.glob("amd-ci-actions-*/holder.log"))))
+        worker.terminate()
+        out, err = worker.communicate(timeout=8)
+        self.assertEqual(worker.returncode, 1, (out + err).decode())
+        self.assertEqual(len(list(self.pool.state.glob("*.claim"))), 4)
+        self.assertEqual(fixtures.load_grant(other.path)["id"], other.token)
+        self.assertFalse(self.log.exists())
+        # Releasing the other job must not let an abandoned waiter acquire.
+        other.release(True)
+        time.sleep(0.5)
+        self.assertFalse(list(self.pool.state.glob("*.claim")))
+
+    def test_partial_start_failure_is_cleaned_after_worker_exit(self):
+        self.env["MODE"] = "start-failure"
+        self.finish(self.launch(), expected=7)
+        commands = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertTrue(any(args[0] == "create" for args in commands))
+        self.assertIn(["rm", "-f", "owned-container"], commands)
+
+    def test_cancel_during_container_start_cleans_partial_resources(self):
+        self.env["MODE"] = "cancel-start"
+        worker = self.launch()
+        self.wait_for(lambda: self.log.exists())
+        worker.terminate()
+        self.finish(worker, expected=1)
+
+    def test_cleanup_failure_quarantines_claim(self):
+        self.env["FAIL_CLEANUP"] = "1"
+        self.finish(self.launch(), quarantined=True)
+        lease = self.acquire(3)
+        self.assertNotIn("/dev/dri/renderD128", lease.grant["devices"])
+
+    def test_failed_cleanup_hook_does_not_publish_completion(self):
+        self.env["MODE"] = "cleanup-hook-failure"
+        self.finish(self.launch(), expected=9, quarantined=True)
+
+    @unittest.skipUnless(
+        os.environ.get("AMD_CI_TEST_ACTIONS_HOOK"),
+        "built official Actions hook not supplied",
+    )
+    def test_pinned_native_actions_hook(self):
+        self.env["AMD_CI_DOCKER_HOOK"] = self.env["AMD_CI_TEST_ACTIONS_HOOK"]
+        self.finish(self.launch())
+        commands = [json.loads(line) for line in self.log.read_text().splitlines()]
+        create = next(args for args in commands if args[0] == "create")
+        self.assertIn("--device=/dev/dri/renderD128", create)
+        self.assertNotIn("--privileged", create)
+        self.assertTrue(any(args[:2] == ["exec", "-i"] for args in commands))
+
+
+if __name__ == "__main__":
+    unittest.main()

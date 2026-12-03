@@ -12,7 +12,7 @@ Router xGMI and SMG chat consumers are rollout choices, not allocator restrictio
 
 ```text
 Buildkite bootstrap -> pre-command -> lease -> Docker plugin
-Actions service     -> lease -> Listener --once -> container hook
+Actions Listener    -> prepare_job -> lease -> native container hook
                        |
           host lock SH + selected GPU locks EX
           legacy whole-host jobs take host lock EX
@@ -216,9 +216,11 @@ Use the compatibility rollout stages above, including current-source SMG guards.
 
 Register a dedicated `1-gpu-mi300x-shared` runner (or the configured alternative)
 without legacy labels. Launch through `shared-gpu-runner.sh 1 /absolute/runner`
-from a service with `KillMode=control-group`. It acquires before
-`Runner.Listener run --once`, before the job container exists. Each restart
-must repeat admission; allocation in a workflow step would be too late.
+from a service with `KillMode=control-group`. The listener and action downloads
+hold no GPUs. `prepare_job` validates the request and acquires before the native
+hook creates the job container; allocation in a workflow step would be too late.
+The registration count must match the job request. The grant is carried in
+Actions hook `state`, not in environment exports between separate hook calls.
 
 Set `AMD_CI_DOCKER_HOOK` to the built, operator-owned Docker hook from
 [`actions/runner-container-hooks`](https://github.com/actions/runner-container-hooks/tree/d4731a43a2fe1a4d4f7ea24dc515a1a120a065c8),
@@ -234,14 +236,17 @@ Jobs declare `resources: {nodes: 1, gpus_per_node: N}`; the Actions reusable
 workflow passes `AMD_CI_NODES=1` and `AMD_CI_GPU_COUNT=N` to the container hook.
 The hook rejects other node counts before creating the container. Jobs supply
 an image without Docker options, ports or user mounts. Inventory supplies `/models`. Docker actions and service containers
-are rejected on this lane. The listener and its job share `max_lease_seconds`.
-There is no separate idle timeout: container preparation happens after action
-downloads and cannot identify whether a listener has accepted work. An unused
-listener may hold GPUs for the full lease (90 minutes in the example inventory).
-An exclusive waiter holds the gate, so a restarted listener cannot reacquire
-until the exclusive lease ends.
+are rejected on this lane. Admission waits at most six hours without holding a
+partial allocation; `max_lease_seconds` starts when GPUs are granted. The holder
+does not bound action downloads; retain a workflow job timeout. The holder
+tracks the current `Runner.Worker`, not the idle listener. Successful cleanup or
+stopped, failed preparation supplies the existing completion receipt. After
+Worker exit the supervisor cleans only lease-labelled resources and checks
+VRAM before releasing. Missing completion or failed cleanup quarantines claims.
+The holder log path is printed before waiting. An exclusive waiter holds the
+gate, preventing new shared grants until the exclusive lease ends.
 Dedicated runner admission requires the entire lease plus cleanup to fit outside the existing
-05:00–06:30 UTC Router reservation. Waiting listeners can reserve idle capacity;
+05:00–06:30 UTC Router reservation. Waiting jobs do not reserve GPU capacity;
 a queue-aware dispatcher is outside this change. This is not the deployed
 mixed SMG runner's calendar policy: that lifecycle also applies workload bounds
 and Sunday PD deferral. Do not reuse mixed/PD/benchmark labels on this dedicated

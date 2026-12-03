@@ -29,7 +29,7 @@ fi
 # No existing SMG mixed runner registration is reused or modified.
 export ACTIONS_RUNNER_CONTAINER_HOOKS=/usr/local/lib/amd-ci/github-actions/gpu-container-hook.js
 export ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true
+export AMD_CI_RUNNER_GPU_COUNT="$1"
+unset AMD_CI_GPU_LEASE
 cd "${runner_root}"
-exec python3 /usr/local/lib/amd-ci/shared/gpu_lease.py \
-  --count "$1" --avoid-router-window \
-  -- ./bin/Runner.Listener run --once
+exec ./bin/Runner.Listener run --once

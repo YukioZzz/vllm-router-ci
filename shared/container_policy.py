@@ -4,6 +4,7 @@
 import copy
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import sys
@@ -26,34 +27,22 @@ def options(grant):
     ]
 
 
-def github_input(message, grant):
-    """The native Docker hook still owns networking, exec, and container cleanup."""
-    result = copy.deepcopy(message)
-    command = result.get("command")
-    if command in ("cleanup_job", "run_script_step"):
-        return result
-    if command not in ("prepare_job", "run_container_step"):
-        raise ValueError("unsupported Actions container command")
-    args = result["args"]
-    if command == "run_container_step":
-        # Docker actions are unnecessary for the initial shared E2E lane. Do
-        # not silently grant GPUs or host mounts to an additional container.
-        raise ValueError("Docker actions are not enabled on shared GPU runners")
+def github_request(message):
+    """Validate preparation before waiting for GPUs; return the requested count."""
+    args = message["args"]
     if args.get("services"):
         raise ValueError("service containers are not enabled on shared GPU runners")
     container = args.get("jobContainer")
     if not isinstance(container, dict) or not container.get("image"):
         raise ValueError("shared GPU runners require a job container")
-    # The pinned official Docker hook still calls this field `container`.
-    # Current Actions runners send `jobContainer`; adapt that one boundary.
-    args["container"] = args.pop("jobContainer")
     if container.get("createOptions") or container.get("portMappings"):
         raise ValueError("shared job must not supply Docker options or published ports")
-    env = container.setdefault("environmentVariables", {})
+    env = container.get("environmentVariables", {})
     if env.get("AMD_CI_NODES") != "1":
         raise ValueError("Actions shared admission requires resources.nodes=1")
-    if env.get("AMD_CI_GPU_COUNT") != str(len(grant["devices"])):
-        raise ValueError("job GPU request does not match the pre-admission lease")
+    count = env.get("AMD_CI_GPU_COUNT", "")
+    if not isinstance(count, str) or not re.fullmatch(r"[1-9][0-9]*", count):
+        raise ValueError("Actions GPU count must be a positive integer")
     # User mounts can defeat device/socket isolation. Cache provisioning is an
     # operator concern; only the runner's own system mounts are accepted here.
     if container.get("userMountVolumes"):
@@ -65,6 +54,24 @@ def github_input(message, grant):
             or str(target) in ("/github/home", "/github/workflow")
         ):
             raise ValueError("unexpected runner system mount")
+    return int(count)
+
+
+def github_input(message, grant):
+    """The native Docker hook still owns networking, exec, and container cleanup."""
+    result = copy.deepcopy(message)
+    command = result.get("command")
+    if command in ("cleanup_job", "run_script_step"):
+        return result
+    if command != "prepare_job":
+        raise ValueError(
+            "unsupported Actions container command (Docker actions disabled)"
+        )
+    if github_request(result) != len(grant["devices"]):
+        raise ValueError("job GPU request does not match its lease")
+    # The pinned official Docker hook calls the runner's jobContainer `container`.
+    container = result["args"]["container"] = result["args"].pop("jobContainer")
+    env = container["environmentVariables"]
     for key in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
         env.pop(key, None)
     env["AMD_CI_GPU_LEASE_ID"] = grant["id"]
@@ -149,14 +156,11 @@ def buildkite_env(grant, env):
 
 def main():
     grant = load_grant(os.environ["AMD_CI_GPU_LEASE"])
-    if sys.argv[1:] == ["github"]:
-        message = github_input(json.load(sys.stdin), grant)
-        json.dump(message, sys.stdout)
-    elif sys.argv[1:] == ["buildkite"]:
+    if sys.argv[1:] == ["buildkite"]:
         for key, value in buildkite_env(grant, os.environ).items():
             print(f"export {key}={shlex.quote(value)}")
     else:
-        raise ValueError("expected github or buildkite")
+        raise ValueError("expected buildkite")
 
 
 if __name__ == "__main__":
