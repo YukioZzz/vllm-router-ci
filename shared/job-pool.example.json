@@ -1,0 +1,5 @@
+{
+  "worker_ssh_host": "vllm-router-rocm-worker",
+  "max_lease_seconds": 5400,
+  "drain_seconds": 30
+}

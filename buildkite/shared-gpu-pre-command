@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Shared implementation sourced by the unified pre-command hook.
+set -Eeuo pipefail
+
+readonly lease_root=/usr/local/lib/amd-ci
+[[ ${AMD_CI_GPU_COUNT:-} =~ ^[1-9][0-9]*$ ]] || {
+  echo 'ERROR: shared GPU job requires a positive integer AMD_CI_GPU_COUNT' >&2
+  exit 2
+}
+owner=$PPID
+while (( owner > 1 )); do
+  command_line=$(tr '\0' ' ' <"/proc/${owner}/cmdline")
+  stat=$(<"/proc/${owner}/stat")
+  read -r -a fields <<< "${stat##*) }"
+  [[ ${command_line} == *buildkite-agent*bootstrap* ]] && break
+  owner=${fields[1]}
+done
+(( owner > 1 )) || { echo 'ERROR: no Buildkite bootstrap owner' >&2; exit 1; }
+ready_dir=$(mktemp -d)
+holder=
+grant_known=false
+cleanup_wait() {
+  if [[ ${grant_known} != true && -n ${holder} ]]; then
+    kill -TERM "${holder}" 2>/dev/null || true
+    # The holder follows this bootstrap; waiting here blocks its pre-exit.
+  fi
+  rm -f "${ready_dir}/ready.json" "${ready_dir}/ready.tmp"
+  # Keep the supervisor log after the hook returns; it can report quarantine.
+}
+trap cleanup_wait EXIT
+trap 'exit 130' INT TERM HUP
+case ${AMD_CI_NODES:?shared jobs must declare nodes} in
+  1) lease_command=(gpu_lease.py --buildkite-job-id "${BUILDKITE_JOB_ID:?}") ;;
+  2)
+    python3 -c 'import json,os,sys; sys.exit(0 if json.loads(os.environ.get("BUILDKITE_PLUGINS") or "[]") == [] else "paired shared jobs must not use plugins")'
+    lease_command=(job_lease.py)
+    ;;
+  *) echo 'ERROR: AMD_CI_NODES must be 1 or 2' >&2; exit 2 ;;
+esac
+nohup python3 "${lease_root}/shared/${lease_command[0]}" "${lease_command[@]:1}" \
+  --count "${AMD_CI_GPU_COUNT}" --owner-pid "${owner}" \
+  --owner-start "${fields[19]}" --ready "${ready_dir}/ready.json" \
+  </dev/null >"${ready_dir}/holder.log" 2>&1 &
+holder=$!
+deadline=$((SECONDS + 21630))
+while [[ ! -s ${ready_dir}/ready.json ]]; do
+  if ! kill -0 "${holder}" 2>/dev/null || (( SECONDS >= deadline )); then
+    echo "ERROR: GPU lease unavailable; details: ${ready_dir}/holder.log" >&2
+    exit 1
+  fi
+  sleep 1
+done
+if [[ ${AMD_CI_NODES:?shared jobs must declare nodes} == 2 ]]; then
+  export AMD_CI_JOB_LEASE
+  AMD_CI_JOB_LEASE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["job_lease"])' "${ready_dir}/ready.json")
+else
+  export AMD_CI_GPU_LEASE
+  AMD_CI_GPU_LEASE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["lease"])' "${ready_dir}/ready.json")
+fi
+# The grant is known locally. Let its holder observe bootstrap completion
+# instead of killing the bootstrap from its own synchronous hook.
+grant_known=true
+if [[ ${AMD_CI_NODES} == 1 ]]; then
+  if policy=$(python3 "${lease_root}/shared/container_policy.py" buildkite); then
+    eval "${policy}"
+  else
+    status=$?
+    # Failed hooks do not propagate exports to Buildkite's later pre-exit.
+    # No command has run: reuse completion locally for this unused grant.
+    "${lease_root}/buildkite/pre-exit"
+    exit "${status}"
+  fi
+fi
+# The holder outlives this hook and owns cleanup until bootstrap termination.
+echo "Acquired shared GPU lease (${AMD_CI_NODES:?shared jobs must declare nodes} nodes, ${AMD_CI_GPU_COUNT} GPUs per node)"

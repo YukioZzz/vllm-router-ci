@@ -18,6 +18,9 @@ class HostScopeTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.directory = Path(self.tmp.name)
+        for name in ("local.lock", "remote.lock"):
+            (self.directory / name).touch()
+            (self.directory / (name + ".gate")).touch()
         self.log = self.directory / "calls"
         self.env = {**os.environ, "PATH": f"{self.directory}:{os.environ['PATH']}"}
         self.script("ssh", f"echo ssh >> {self.log}; exit 99")
@@ -124,6 +127,71 @@ class HostScopeTest(unittest.TestCase):
         self.assertFalse(ready.exists())
         self.assertIsNone(holder.poll())
 
+    def test_worker_failure_releases_gate_and_host_during_retry(self):
+        for response in ("exit 99", "echo unexpected; exit 0"):
+            with self.subTest(response=response):
+                self.log.unlink(missing_ok=True)
+                self.script("ssh", f"echo contacted >> {self.log}; {response}")
+                owner, holder, local, ready = self.holder(["2"])
+                self.wait_for(self.log.exists)
+                self.wait_for(
+                    lambda: subprocess.run(
+                        [
+                            "flock",
+                            "-sn",
+                            str(local) + ".gate",
+                            "flock",
+                            "-sn",
+                            str(local),
+                            "true",
+                        ],
+                    ).returncode
+                    == 0
+                )
+                self.assertFalse(ready.exists())
+                self.assertIsNone(holder.poll())
+                holder.terminate()
+                holder.wait(timeout=5)
+                owner.terminate()
+                owner.wait(timeout=5)
+
+    def test_missing_gate_fails_before_contacting_worker(self):
+        gate = self.directory / "local.lock.gate"
+        gate.unlink()
+        _, holder, _, ready = self.holder(["2"])
+        self.assertNotEqual(holder.wait(timeout=5), 0)
+        self.assertFalse(gate.exists())
+        self.assertEqual(ready.read_text().strip(), "lock-unavailable")
+        self.assertFalse(self.log.exists())
+        acquire = self.copy(
+            "acquire-cluster-lease.sh",
+            [
+                (
+                    "/usr/local/sbin/vllm-router-rocm-hold-cluster-lease",
+                    self.directory / "hold-cluster-lease.sh",
+                )
+            ],
+        )
+        bootstrap = self.script("buildkite-agent", f'"{acquire}" 2')
+        result = self.run_script(bootstrap, "bootstrap")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("check tmpfiles provisioning", result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_quarantine_blocks_both_scopes(self):
+        claims = self.directory / "local.lock.claims"
+        claims.mkdir()
+        (claims / "renderD128.claim").touch()
+        for args in ([], ["1"], ["2"]):
+            with self.subTest(args=args):
+                owner, holder, local, ready = self.holder(args)
+                self.assertEqual(holder.wait(timeout=5), 1)
+                self.assertEqual(ready.read_text().strip(), "quarantined")
+                self.assertFalse(self.log.exists())
+                self.assertTrue(self.free(local))
+                owner.terminate()
+                owner.wait(timeout=5)
+
     def test_invalid_scope_rejected(self):
         for name in (
             "acquire-cluster-lease.sh",
@@ -133,7 +201,9 @@ class HostScopeTest(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 for value in ("", "single", "pair", "0", "3"):
-                    self.assertEqual(self.run_script(self.copy(name), value).returncode, 2)
+                    self.assertEqual(
+                        self.run_script(self.copy(name), value).returncode, 2
+                    )
         _, holder, _, ready = self.holder(["invalid"])
         self.assertEqual(holder.wait(timeout=5), 2)
         self.assertFalse(ready.exists())

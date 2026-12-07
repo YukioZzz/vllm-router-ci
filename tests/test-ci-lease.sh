@@ -35,6 +35,7 @@ wait_status() {
 }
 
 lock_path=${TEST_DIR}/host.lock
+touch "${lock_path}" "${lock_path}.gate"
 owner_one_ready=${TEST_DIR}/owner-one.ready
 sleep 60 &
 owner_one=$!
@@ -73,6 +74,7 @@ wait "${owner_three}" 2>/dev/null || true
 wait "${holder_three}"
 
 remote_lock=${TEST_DIR}/remote.lock
+touch "${remote_lock}" "${remote_lock}.gate"
 coproc REMOTE_TEST { "${REMOTE_HOLDER}" --lock-path "${remote_lock}"; }
 remote_read_fd=${REMOTE_TEST[0]}
 remote_write_fd=${REMOTE_TEST[1]}

@@ -82,6 +82,10 @@ while (( SECONDS < deadline )); do
         echo "ERROR: Buildkite bootstrap exited before the AMD CI lease was acquired" >&2
         exit 1
         ;;
+      lock-unavailable)
+        echo "ERROR: AMD CI host lock or gate is missing or unreadable; check tmpfiles provisioning" >&2
+        exit 1
+        ;;
       *)
         echo "ERROR: unexpected AMD CI lease status: ${status}" >&2
         exit 1

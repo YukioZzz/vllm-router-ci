@@ -24,6 +24,7 @@ READINESS_SOURCE="${SCRIPT_DIR}/wait-for-cluster.sh"
 LEASE_HOLDER_SOURCE="${SCRIPT_DIR}/hold-cluster-lease.sh"
 LEASE_ACQUIRE_SOURCE="${SCRIPT_DIR}/acquire-cluster-lease.sh"
 PRE_COMMAND_HOOK_SOURCE="${SCRIPT_DIR}/pre-command"
+PRE_EXIT_HOOK_SOURCE="${SCRIPT_DIR}/pre-exit"
 SYSTEMD_DROP_IN_SOURCE="${SCRIPT_DIR}/vllm-router-rocm-readiness.conf"
 SSH_CONFIG_SOURCE="${SCRIPT_DIR}/coordinator-ssh-config"
 
@@ -44,6 +45,7 @@ for source_path in \
   "${LEASE_HOLDER_SOURCE}" \
   "${LEASE_ACQUIRE_SOURCE}" \
   "${PRE_COMMAND_HOOK_SOURCE}" \
+  "${PRE_EXIT_HOOK_SOURCE}" \
   "${SYSTEMD_DROP_IN_SOURCE}" \
   "${SSH_CONFIG_SOURCE}"; do
   if [[ ! -f "${source_path}" ]]; then
@@ -82,6 +84,8 @@ install -o root -g root -m 0755 \
   "${LEASE_ACQUIRE_SOURCE}" "${LEASE_ACQUIRE_PATH}"
 install -o root -g root -m 0755 \
   "${PRE_COMMAND_HOOK_SOURCE}" "${PRE_COMMAND_HOOK_PATH}"
+install -o root -g root -m 0755 \
+  "${PRE_EXIT_HOOK_SOURCE}" /etc/buildkite-agent/hooks/pre-exit
 install -o root -g root -m 0644 \
   "${SYSTEMD_DROP_IN_SOURCE}" "${SYSTEMD_DROP_IN_PATH}"
 

@@ -2,12 +2,37 @@
 
 set -Eeuo pipefail
 
-# Claim only the number of hosts declared by the job. Undeclared jobs
-# retain the paired lease for compatibility. The detached lease
-# holder follows the Buildkite bootstrap, so cancellation and crashes release
-# the requested host locks without relying on a post-command hook.
-/usr/local/sbin/vllm-router-rocm-acquire-cluster-lease "${AMD_CI_NODES-2}"
+# One queue, two existing lease implementations. Legacy jobs have no GPU count
+# and retain whole-host exclusion. Declared resources default to sharing.
+if [[ -n ${AMD_CI_GPU_LEASE:-}${AMD_CI_JOB_LEASE:-} ]]; then
+  echo 'ERROR: jobs must not supply admission lease outputs' >&2
+  exit 2
+fi
+case ${AMD_CI_NODES-2} in
+  1|2) ;;
+  *) echo 'ERROR: AMD_CI_NODES must be 1 or 2' >&2; exit 2 ;;
+esac
+if [[ ${AMD_CI_GPU_COUNT+x} ]]; then
+  [[ ${AMD_CI_GPU_COUNT} =~ ^[1-9][0-9]?$ ]] && (( AMD_CI_GPU_COUNT <= 64 )) || {
+    echo 'ERROR: AMD_CI_GPU_COUNT must be an integer from 1 to 64' >&2
+    exit 2
+  }
+  : "${AMD_CI_NODES:?resource declarations must specify nodes}"
+  admission_exclusive=${AMD_CI_EXCLUSIVE-false}
+else
+  admission_exclusive=${AMD_CI_EXCLUSIVE-true}
+fi
+case ${admission_exclusive} in
+  false)
+    : "${AMD_CI_GPU_COUNT:?shared admission requires a GPU count}"
+    # Source, rather than exec, so Buildkite captures lease and Docker env exports.
+    source /usr/local/lib/amd-ci/buildkite/shared-gpu-pre-command
+    ;;
+  true)
+    /usr/local/sbin/vllm-router-rocm-acquire-cluster-lease "${AMD_CI_NODES-2}"
+    /usr/local/sbin/vllm-router-rocm-wait-ready "${AMD_CI_NODES-2}"
+    ;;
+  *) echo 'ERROR: AMD_CI_EXCLUSIVE must be true or false' >&2; exit 2 ;;
+esac
 
-# Revalidate only the leased hosts before every assigned job. Keeping
-# this at job scope lets the agent remain connected while SMG owns the requested hosts.
-exec /usr/local/sbin/vllm-router-rocm-wait-ready "${AMD_CI_NODES-2}"
+unset admission_exclusive
