@@ -76,6 +76,8 @@ class JobLeaseTest(unittest.TestCase):
                         "idle_bytes": 10,
                     }
                 )
+            Path(config["host_lock"]).touch()
+            Path(config["host_lock"] + ".gate").touch()
             self.configs.append(config)
 
     def node_command(self, host, count=1, seconds=None):

@@ -19,8 +19,8 @@ elif [[ $# -ne 0 ]]; then
   exit 2
 fi
 
-exec 8>>"${lock_path}.gate"
-exec 9>>"${lock_path}"
+exec 8<"${lock_path}.gate"
+exec 9<"${lock_path}"
 while ! flock -n 8 || ! flock -n 9; do
   if ! ${wait_for_host}; then
     echo busy

@@ -74,8 +74,10 @@ process_matches || {
   exit 1
 }
 
-exec 8>>"${LOCK_PATH}.gate"
-exec 9>>"${LOCK_PATH}"
+if ! { exec 8<"${LOCK_PATH}.gate"; } || ! { exec 9<"${LOCK_PATH}"; }; then
+  write_status lock-unavailable
+  exit 1
+fi
 
 while process_matches; do
   if ! flock -n 8 || ! flock -n 9; then
@@ -136,6 +138,7 @@ while process_matches; do
     exit 1
   fi
   flock -u 9
+  flock -u 8
   sleep "${RETRY_SECONDS}" 8>&- 9>&-
 done
 

@@ -58,6 +58,8 @@ class LeaseTest(unittest.TestCase):
                     "idle_bytes": 10,
                 }
             )
+        Path(self.config["host_lock"]).touch()
+        Path(self.config["host_lock"] + ".gate").touch()
         self.pool = Pool(self.config)
 
     def acquire(self, count):
@@ -77,6 +79,41 @@ class LeaseTest(unittest.TestCase):
         fd = lock(self.config["host_lock"], fcntl.LOCK_EX)
         self.assertIsNotNone(fd)
         os.close(fd)
+
+    def test_missing_gate_fails_without_creating_it(self):
+        gate = Path(self.config["host_lock"] + ".gate")
+        gate.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.pool.acquire(1)
+        repo = Path(__file__).resolve().parents[1]
+        for name, args in (
+            (
+                "hold-host-lease.sh",
+                [
+                    str(os.getpid()),
+                    start_time(os.getpid()),
+                    str(self.root / "ready"),
+                    "0",
+                ],
+            ),
+            ("hold-remote-lease.sh", []),
+        ):
+            with self.subTest(holder=name):
+                result = subprocess.run(
+                    [
+                        "bash",
+                        str(repo / "shared" / name),
+                        "--lock-path",
+                        self.config["host_lock"],
+                        *args,
+                    ],
+                    capture_output=True,
+                    timeout=5,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(str(gate).encode(), result.stderr)
+                self.assertFalse(gate.exists())
+        self.assertFalse(list(self.pool.state.glob("*.claim")))
 
     def test_legacy_excludes_all_shared_clients(self):
         fd = lock(self.config["host_lock"], fcntl.LOCK_EX)

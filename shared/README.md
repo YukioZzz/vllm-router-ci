@@ -36,7 +36,9 @@ new shared leases from bypassing that waiter; it is not FIFO scheduling.
 Paired exclusive jobs acquire A then B and retain A while B drains; all paired
 callers must use that order. Cancellation releases both gates with their holders.
 Create the gate on both hosts with the same ownership/access as the host lock
-before switching holders; never replace either inode while clients are active. Claims live under
+before switching holders, including reboot persistence as described below.
+Holders open these pre-provisioned files without creating them; a missing file
+fails admission. Never replace either inode while clients are active. Claims live under
 `<host_lock>.claims`. Normal completion removes only job-labelled containers,
 waits for the allocated GPU counters to return to measured idle baselines, then
 removes claims. Cleanup uses `com.buildkite.job-id` for the Docker plugin and
@@ -118,6 +120,42 @@ opt in independently without further patches to the old exclusive entry.
 3. Use separate runner names/workdirs and new registrations. Do not inherit
    whole-host reset/cleanup hooks, privileged mode or host networking. Existing
    registrations retain their legacy labels.
+
+### Persistent lock files on existing hosts
+
+Before switching holders, update `/etc/tmpfiles.d/amd-ci-gpu-lock.conf` on
+**both** hosts as root. Preserve the existing host-lock entry and add the gate
+with the same owner/access. For the standard root-owned lock this is:
+
+```text
+f /run/lock/amd-ci-gpu.lock      0666 root root -
+f /run/lock/amd-ci-gpu.lock.gate 0666 root root -
+```
+
+During the drained upgrade, run
+`systemd-tmpfiles --create /etc/tmpfiles.d/amd-ci-gpu-lock.conf` and verify both
+files are root-owned and accessible to both CI users. Do not unlink or replace
+existing lock files. If a previous holder created a user-owned gate, correct
+its owner/access in place while drained. `/run` is volatile: verify recreation
+after reboot before resuming admission. Do not use fresh-host staging for this
+upgrade. Opening a user-created file with `O_CREAT` in a sticky directory can
+fail for another CI user under `fs.protected_regular`; runtime holders therefore
+open these two files read-only without `O_CREAT` (Linux flock supports this).
+
+Pre-provision `<host_lock>.claims` as well: root-owned, mode `2770`, with a
+common operator-managed group containing both CI users. For a group named
+`amd-ci`, add this entry to the same tmpfiles configuration:
+
+```text
+d /run/lock/amd-ci-gpu.lock.claims 2770 root amd-ci -
+```
+
+Create the group and arrange membership before running tmpfiles; restart the
+affected services during the drained upgrade so their effective groups include
+it. The setgid directory and holders' `0007` umask let either CI user access
+dynamic GPU/NIC locks created by the other. Do not rely on the first job's
+`mkdir` to provision this shared directory. Check existing lock-file group and
+access in place while drained; do not remove claims or replace lock inodes.
 
 ### Buildkite
 

@@ -37,8 +37,9 @@ def atomic_json(path, value):
     os.replace(temporary, path)
 
 
-def lock(path, operation):
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o660)
+def lock(path, operation, *, create=True):
+    flags = os.O_RDWR | os.O_CREAT if create else os.O_RDONLY
+    fd = os.open(path, flags | os.O_NOFOLLOW, 0o660)
     try:
         fcntl.flock(fd, operation | fcntl.LOCK_NB)
         return fd
@@ -122,11 +123,11 @@ class Pool:
             raise ValueError("GPU count is outside the configured inventory")
         # Exclusive waiters keep the gate closed while existing readers drain.
         # Release our gate before allocating; the host lock protects this lease.
-        gate = lock(self.config["host_lock"] + ".gate", fcntl.LOCK_SH)
+        gate = lock(self.config["host_lock"] + ".gate", fcntl.LOCK_SH, create=False)
         if gate is None:
             return None
         try:
-            host = lock(self.config["host_lock"], fcntl.LOCK_SH)
+            host = lock(self.config["host_lock"], fcntl.LOCK_SH, create=False)
         finally:
             os.close(gate)
         if host is None:

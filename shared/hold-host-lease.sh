@@ -61,8 +61,8 @@ process_matches || {
   exit 1
 }
 
-exec 8>>"${lock_path}.gate"
-exec 9>>"${lock_path}"
+exec 8<"${lock_path}.gate"
+exec 9<"${lock_path}"
 deadline=$((SECONDS + WAIT_SECONDS))
 trap 'exit 130' TERM INT HUP
 for fd in 8 9; do
