@@ -61,6 +61,7 @@ def assignments(job, grants):
                 EVAL_CONTAINER="amd-ci-eval-" + grant["id"],
                 PREFILL_PORT=slot["port_base"],
                 ROUTER_PORT=slot["port_base"] + 1,
+                ROUTER_METRICS_PORT=slot["port_base"] + 5,
                 PROXY_PING_PORT=slot["port_base"] + 2,
                 PREFILL_HANDSHAKE_PORT=slot["port_base"] + 3,
                 PREFILL_NOTIFY_PORT=slot["port_base"] + 4,

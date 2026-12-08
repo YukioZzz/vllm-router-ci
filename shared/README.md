@@ -68,8 +68,9 @@ until then, including on independently deployed SMG admission.
 
 1. Deploy host-scope support (#12) without changing SMG. Old Router callers keep
    paired admission; the scope-declaring Router change can merge independently.
-2. Qualify the deployed SMG exclusive preclaim with its maintainer in a separate
-   change. Its source import is outside this PR. Every exclusive entry and
+2. Qualify the deployed SMG exclusive preclaim using the
+   [exact-source upgrade](../docs/upgrades/smg-preclaim-gate.md). Its lifecycle
+   implementation stays external to this repository. Every exclusive entry and
    recovery path must reject retained claims and participate in the admission
    gate before shared work is activated. Preserve terminal recovery records.
 3. Install shared infrastructure in an inactive versioned directory first.
@@ -220,8 +221,18 @@ Each GPU inventory also needs operator-qualified `rdma_slots`, for example:
 ```
 
 This is a schema example, not a usable machine inventory. Inventory the real
-NIC/uverbs/interface/address mapping on each host and check reachability between
-all eligible slots. Each slot reserves its NIC and 32 consecutive TCP/UDP ports;
+NIC/uverbs/interface/address mapping on each host. In `job-pool.json`, declare
+`rdma_pairs` as `[coordinator NIC, worker NIC]` pairs, for example
+`[["mlx5_0", "mlx5_0"], ["mlx5_1", "mlx5_1"]`. Qualify RDMA transfers for each
+declared pair; equal interface names alone do not establish connectivity. Different
+names are allowed. Missing pair declarations fail admission rather than assuming
+that every slot can reach every other slot. Existing inventories must add these
+pairs before upgrading the shared coordinator; undeclared exclusive jobs are unaffected.
+
+The coordinator requests both endpoints of one qualified pair and tries another
+pair when either endpoint is busy, releasing partial grants first. This supports
+separate fabric links without racing into an incompatible cross-link selection.
+Each slot reserves its NIC and 32 consecutive TCP/UDP ports;
 port blocks must not overlap each other or other host services/ephemeral ports.
 GPU and NIC affinity/performance are not inferred from their numeric IDs. A job
 uses one slot per node regardless of its GPU count. Another RDMA job needs a
@@ -242,6 +253,22 @@ cache paths, unique container names and cleanup labels. It does not grant
 uses 1 CPU and 2 GiB **from** the coordinator grant, leaving the rest for prefill;
 budget host-side router/agent overhead separately. Both per-node lease lifetimes
 must cover the job budget; the coordinator rejects a shorter node budget.
+
+### Listener ports and network scope
+
+Shared single-host Buildkite and Actions jobs use private container networks;
+the adapters reject host networking and published ports. API and metrics defaults
+may be reused in different containers. Tests launching multiple servers inside
+one container still need distinct ports, using their existing port helpers.
+
+Paired RDMA jobs use host networking. All fixed listeners, including Router
+Prometheus metrics, must consume their lease's port block. The current adapter
+uses offsets 0 (engine HTTP), 1 (Router HTTP), 2 (proxy ping), 3 (handshake),
+4 (notification), and 5 (Router metrics). Some roles do not use every offset.
+Future host-network harnesses must enumerate all listeners and consume the same
+lease mechanism rather than independently scanning for free host ports. A probe
+that closes a socket before startup is not a reservation. This remains cooperative
+CI isolation; unrelated host services must be excluded when provisioning blocks.
 
 Do not submit paired shared jobs until real-device qualification covers scoped
 GPU/NIC visibility, dynamic ports, read/write transfer, concurrent jobs and

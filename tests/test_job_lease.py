@@ -19,7 +19,7 @@ from pathlib import Path
 SHARED = Path(__file__).resolve().parents[1] / "shared"
 sys.path.insert(0, str(SHARED))
 from gpu_lease import Pool, lock, start_time
-from job_lease import Peer
+from job_lease import Peer, commands as node_commands, rdma_pairs
 from node_lease import rdma_slots
 from rdma_environment import assignments
 
@@ -91,7 +91,8 @@ class JobLeaseTest(unittest.TestCase):
             (
                 "import json,sys; from gpu_lease import Pool; import node_lease; "
                 "node_lease.host_identity=lambda:sys.argv[3]; "
-                "sys.exit(node_lease.serve(Pool(json.loads(sys.argv[1])),int(sys.argv[2]),True))"
+                "nic=sys.argv[-1] if sys.argv[-1].startswith('mlx5_') else None; "
+                "sys.exit(node_lease.serve(Pool(json.loads(sys.argv[1])),int(sys.argv[2]),True,nic=nic))"
             ),
             json.dumps(config),
             str(count),
@@ -114,23 +115,37 @@ class JobLeaseTest(unittest.TestCase):
     def claims(self, host):
         return list(Path(self.configs[host]["host_lock"] + ".claims").glob("*.claim"))
 
-    def coordinator(self, count=1, commands=None, owner_command=None, lease_seconds=8):
+    def coordinator(
+        self,
+        count=1,
+        commands=None,
+        owner_command=None,
+        lease_seconds=8,
+        pairs=None,
+        name="ready",
+    ):
         owner = subprocess.Popen(owner_command or ["sleep", "30"])
         self.addCleanup(
             lambda: (owner.terminate(), owner.wait()) if owner.poll() is None else None
         )
-        ready = self.root / "ready.json"
+        ready = self.root / f"{name}.json"
+        if name != "ready":
+            directory = self.root / name
+            directory.mkdir()
+            ready = directory / "ready.json"
         config = {
             "worker_ssh_host": "test-worker",
             "max_lease_seconds": lease_seconds,
             "drain_seconds": 1,
+            "rdma_pairs": pairs or [["mlx5_0", "mlx5_0"]],
         }
         if commands is None:
             commands = [self.node_command(host, count) for host in range(2)]
         program = (
             "import json,sys; from job_lease import supervise; "
             "sys.exit(supervise(json.loads(sys.argv[1]),int(sys.argv[2]),"
-            "(int(sys.argv[3]),sys.argv[4]),sys.argv[5],wait_seconds=5,peer_commands=json.loads(sys.argv[6])))"
+            "(int(sys.argv[3]),sys.argv[4]),sys.argv[5],wait_seconds=5,"
+            "peer_commands=lambda pair:[cmd+[nic] for cmd,nic in zip(json.loads(sys.argv[6]),pair)]))"
         )
         proc = subprocess.Popen(
             [
@@ -154,6 +169,52 @@ class JobLeaseTest(unittest.TestCase):
             )
         )
         return owner, proc, ready
+
+    def test_link_pairs_are_explicit_and_names_need_not_match(self):
+        config = {
+            "worker_ssh_host": "test-worker",
+            "rdma_pairs": [["mlx5_0", "mlx5_7"]],
+        }
+        pair = rdma_pairs(config)[0]
+        local, remote = node_commands(config, 1, pair)
+        self.assertEqual(local[-2:], ["--rdma-nic", "mlx5_0"])
+        self.assertTrue(remote[-1].endswith("--rdma-nic mlx5_7"))
+        for value in (None, [], [["mlx5_0"]], [["mlx5_0", "eth2"]], [pair, pair]):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                rdma_pairs(dict(config, rdma_pairs=value))
+
+    def test_concurrent_jobs_preserve_qualified_pairs(self):
+        for host in range(2):
+            self.configs[host]["rdma_slots"].append(
+                {
+                    "nic": "mlx5_1",
+                    "uverbs": "/dev/infiniband/uverbs1",
+                    "interface": "eth3",
+                    "address": f"192.168.201.{host + 1}",
+                    "port_base": 16000,
+                }
+            )
+        # Deliberately different names at the ends of each qualified link.
+        pairs = [["mlx5_0", "mlx5_1"], ["mlx5_1", "mlx5_0"]]
+        jobs = [self.coordinator(pairs=pairs, name=f"job{i}") for i in range(2)]
+        manifests = []
+        observed = []
+        for owner, proc, ready in jobs:
+            eventually(ready.exists)
+            manifest = Path(json.loads(ready.read_text())["job_lease"])
+            manifests.append(manifest)
+            job = json.loads(manifest.read_text())
+            observed.append([n["grant"]["rdma"]["nic"] for n in job["nodes"]])
+        self.assertCountEqual(observed, pairs)
+        for index, (owner, proc, ready) in enumerate(jobs):
+            manifests[index].with_suffix(".finished").touch()
+            owner.terminate()
+            owner.wait()
+            self.assertEqual(proc.wait(timeout=5), 0)
+            if index == 0:
+                self.assertEqual(len(self.claims(0)), 2)
+                self.assertEqual(len(self.claims(1)), 2)
+        self.assertFalse(self.claims(0) + self.claims(1))
 
     def test_prepared_abort_releases_but_active_eof_quarantines(self):
         for active in (False, True):
@@ -201,6 +262,8 @@ class JobLeaseTest(unittest.TestCase):
             self.assertIsNone(lock(self.configs[host]["host_lock"], fcntl.LOCK_EX))
         script = assignments(job, [n["grant"] for n in job["nodes"]])
         self.assertIn("P_GPU_COUNT=2", script)
+        metrics_port = job["nodes"][0]["grant"]["rdma"]["port_base"] + 5
+        self.assertIn(f"ROUTER_METRICS_PORT={metrics_port}", script)
         self.assertIn("--device=/dev/infiniband/uverbs0", script)
         self.assertNotIn("--privileged", script)
         self.assertNotIn("--ipc=host", script)

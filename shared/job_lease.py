@@ -70,7 +70,31 @@ class Peer:
                 self.process.stdin.close()
 
 
-def commands(config, count):
+def rdma_pairs(config):
+    pairs = config.get("rdma_pairs")
+    if not isinstance(pairs, list) or not pairs:
+        raise ValueError(
+            "job inventory must declare qualified coordinator/worker rdma_pairs"
+        )
+    seen = set()
+    for pair in pairs:
+        if (
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or any(
+                not isinstance(nic, str) or not re.fullmatch(r"mlx5_[0-9]+", nic)
+                for nic in pair
+            )
+            or tuple(pair) in seen
+        ):
+            raise ValueError(
+                "rdma_pairs must contain distinct [coordinator NIC, worker NIC] pairs"
+            )
+        seen.add(tuple(pair))
+    return pairs
+
+
+def commands(config, count, pair):
     host = config["worker_ssh_host"]
     if not isinstance(host, str) or not re.fullmatch(
         r"[A-Za-z0-9][A-Za-z0-9_.@-]*", host
@@ -87,9 +111,9 @@ def commands(config, count):
         "-oServerAliveInterval=5",
         "-oServerAliveCountMax=2",
         host,
-        "exec " + shlex.join(command),
+        "exec " + shlex.join([*command, "--rdma-nic", pair[1]]),
     ]
-    return [command, remote]
+    return [[*command, "--rdma-nic", pair[0]], remote]
 
 
 def load_job(path):
@@ -129,15 +153,20 @@ def supervise(config, count, owner, ready, wait_seconds=21600, peer_commands=Non
     rc = 1
     deadline = time.monotonic() + wait_seconds
     retry_seconds = 1
-    commands_to_run = (
-        peer_commands if peer_commands is not None else commands(config, count)
-    )
-    if len(commands_to_run) != 2:
-        raise ValueError("two node commands are required")
+    pairs = rdma_pairs(config)
+    pair_index = 0
     try:
         while alive() and time.monotonic() < deadline:
+            pair = pairs[pair_index]
+            commands_to_run = (
+                peer_commands(pair)
+                if peer_commands is not None
+                else commands(config, count, pair)
+            )
+            if len(commands_to_run) != 2:
+                raise ValueError("two node commands are required")
             busy = False
-            for command in commands_to_run:
+            for index, command in enumerate(commands_to_run):
                 peer = Peer(command)
                 peers.append(peer)
                 response = peer.read()
@@ -147,6 +176,7 @@ def supervise(config, count, owner, ready, wait_seconds=21600, peer_commands=Non
                 if (
                     response.get("status") != "prepared"
                     or len(response["grant"]["devices"]) != count
+                    or response["grant"]["rdma"]["nic"] != pair[index]
                 ):
                     raise ValueError("unexpected node lease response")
                 if response["lease_seconds"] < config["max_lease_seconds"]:
@@ -165,6 +195,9 @@ def supervise(config, count, owner, ready, wait_seconds=21600, peer_commands=Non
             # Busy is exit 75; only prepared peers need a successful cleanup.
             if not results[0] and len(results) > 1:
                 raise RuntimeError("partial allocation cleanup failed")
+            pair_index = (pair_index + 1) % len(pairs)
+            if pair_index:
+                continue
             # No claims or peer channels are held during bounded backoff.
             until = min(deadline, time.monotonic() + retry_seconds)
             while alive() and time.monotonic() < until:

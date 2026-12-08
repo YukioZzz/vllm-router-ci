@@ -1,5 +1,6 @@
 {
   "worker_ssh_host": "vllm-router-rocm-worker",
+  "rdma_pairs": [["mlx5_0", "mlx5_0"], ["mlx5_1", "mlx5_1"]],
   "max_lease_seconds": 5400,
   "drain_seconds": 30
 }

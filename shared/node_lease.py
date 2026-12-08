@@ -72,10 +72,15 @@ def rdma_slots(config):
     return slots
 
 
-def acquire(pool, count, rdma):
+def acquire(pool, count, rdma, nic=None):
     if not rdma:
         return pool.acquire(count)
-    for slot in rdma_slots(pool.config):
+    slots = rdma_slots(pool.config)
+    if nic is not None:
+        slots = [slot for slot in slots if slot["nic"] == nic]
+        if not slots:
+            raise ValueError(f"requested RDMA NIC is not in this host inventory: {nic}")
+    for slot in slots:
         claim = pool.state / (slot["nic"] + ".claim")
         fd = lock(pool.state / (slot["nic"] + ".lock"), fcntl.LOCK_EX)
         if fd is None:
@@ -105,9 +110,11 @@ def acquire(pool, count, rdma):
     return None
 
 
-def serve(pool, count, rdma, input_stream=sys.stdin, output_stream=sys.stdout):
+def serve(
+    pool, count, rdma, input_stream=sys.stdin, output_stream=sys.stdout, *, nic=None
+):
     identity = host_identity()
-    lease = acquire(pool, count, rdma)
+    lease = acquire(pool, count, rdma, nic)
     if lease is None:
         print(json.dumps({"status": "busy"}), file=output_stream, flush=True)
         return 75
@@ -194,10 +201,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--count", required=True, type=int)
     parser.add_argument("--rdma", action="store_true")
+    parser.add_argument("--rdma-nic")
     parser.add_argument("--config", default="/etc/amd-ci/gpu-pool.json")
     args = parser.parse_args()
+    if args.rdma_nic and not args.rdma:
+        parser.error("--rdma-nic requires --rdma")
     os.umask(0o007)
-    return serve(Pool(inventory(args.config)), args.count, args.rdma)
+    return serve(Pool(inventory(args.config)), args.count, args.rdma, nic=args.rdma_nic)
 
 
 if __name__ == "__main__":

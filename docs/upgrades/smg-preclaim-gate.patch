@@ -1,0 +1,76 @@
+--- a/linux_boundary.py
++++ b/linux_boundary.py
+@@ -387,0 +388,2 @@
++            if ready.exists() and ready.read_text().strip() != "acquired":
++                raise life.Denied(f"lease was not acquired: {ready.read_text().strip()}")
+--- a/amd-ci-hold-host-lease
++++ b/amd-ci-hold-host-lease
+@@ -55,2 +55,2 @@
+-  normalized_ready=$(/usr/bin/realpath -m -- "${READY_PATH}" 9>&-) || return 2
+-  normalized_lock=$(/usr/bin/realpath -m -- "${lock_path}" 9>&-) || return 2
++  normalized_ready=$(/usr/bin/realpath -m -- "${READY_PATH}" 8>&- 9>&-) || return 2
++  normalized_lock=$(/usr/bin/realpath -m -- "${lock_path}" 8>&- 9>&-) || return 2
+@@ -63 +63 @@
+-  temporary_directory=$(mktemp -d -- "${READY_PATH}.tmp.XXXXXXXXXX" 9>&-) || return 1
++  temporary_directory=$(mktemp -d -- "${READY_PATH}.tmp.XXXXXXXXXX" 8>&- 9>&-) || return 1
+@@ -65,2 +65,2 @@
+-    rm -f -- "${temporary_directory}/status" 9>&- || true
+-    rmdir -- "${temporary_directory}" 9>&- || true
++    rm -f -- "${temporary_directory}/status" 8>&- 9>&- || true
++    rmdir -- "${temporary_directory}" 8>&- 9>&- || true
+@@ -69,3 +69,3 @@
+-  if ! mv -fT -- "${temporary_directory}/status" "${READY_PATH}" 9>&-; then
+-    rm -f -- "${temporary_directory}/status" 9>&- || true
+-    rmdir -- "${temporary_directory}" 9>&- || true
++  if ! mv -fT -- "${temporary_directory}/status" "${READY_PATH}" 8>&- 9>&-; then
++    rm -f -- "${temporary_directory}/status" 8>&- 9>&- || true
++    rmdir -- "${temporary_directory}" 8>&- 9>&- || true
+@@ -74 +74 @@
+-  rmdir -- "${temporary_directory}" 9>&-
++  rmdir -- "${temporary_directory}" 8>&- 9>&-
+@@ -81 +81 @@
+-  exec 9>&-
++  exec 8>&- 9>&-
+@@ -95 +95 @@
+-    exec 9>&-
++    exec 8>&- 9>&-
+@@ -120,5 +120,28 @@
+-exec 9>>"${lock_path}"
+-if ! flock -w "${WAIT_SECONDS}" 9; then
+-  lease_log wait-timeout
+-  write_status busy
+-  exit 75
++# Use the same gate as shared admission, without creating/replacing inodes.
++# Retain it through exclusive work and protected recovery. New shared jobs
++# cannot bypass an exclusive waiter while its existing readers drain.
++if ! { exec 8<"${lock_path}.gate"; } || ! { exec 9<"${lock_path}"; }; then
++  write_status coordination-unavailable
++  exit 1
++fi
++deadline=$((SECONDS + WAIT_SECONDS))
++for fd in 8 9; do
++  while ! flock -n "${fd}"; do
++    process_matches || { write_status owner-gone; exit 1; }
++    if (( SECONDS >= deadline )); then
++      lease_log wait-timeout
++      write_status busy
++      exit 75
++    fi
++    sleep 0.2 8>&- 9>&-
++  done
++done
++# All live shared holders have drained. A remaining claim is quarantine,
++# not permission to start the legacy whole-host cleanup or Listener.
++if [[ ! -d ${lock_path}.claims || ! -r ${lock_path}.claims || ! -x ${lock_path}.claims ]]; then
++  write_status coordination-unavailable
++  exit 1
++fi
++if compgen -G "${lock_path}.claims/*.claim" >/dev/null; then
++  write_status quarantined
++  exit 1
+@@ -137 +160 @@
+-  sleep 2 9>&-
++  sleep 2 8>&- 9>&-
+@@ -151 +174 @@
+-    while :; do sleep 3600 9>&-; done
++    while :; do sleep 3600 8>&- 9>&-; done

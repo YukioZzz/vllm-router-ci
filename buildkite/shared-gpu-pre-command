@@ -37,7 +37,8 @@ case ${AMD_CI_NODES:?shared jobs must declare nodes} in
     ;;
   *) echo 'ERROR: AMD_CI_NODES must be 1 or 2' >&2; exit 2 ;;
 esac
-nohup python3 "${lease_root}/shared/${lease_command[0]}" "${lease_command[@]:1}" \
+# Python handles SIGHUP, so nohup alone does not survive the hook PTY closing.
+nohup setsid python3 "${lease_root}/shared/${lease_command[0]}" "${lease_command[@]:1}" \
   --count "${AMD_CI_GPU_COUNT}" --owner-pid "${owner}" \
   --owner-start "${fields[19]}" --ready "${ready_dir}/ready.json" \
   </dev/null >"${ready_dir}/holder.log" 2>&1 &

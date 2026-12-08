@@ -6,6 +6,8 @@ AMD_CI_TEST_ACTIONS_HOOK to the built official hook described in shared/README.m
 
 import json
 import os
+import pty
+import signal
 import shutil
 import sys
 import time
@@ -20,6 +22,73 @@ from container_policy import buildkite_env
 class ContainerClientsTest(unittest.TestCase):
     setUp = fixtures.LeaseTest.setUp
     acquire = fixtures.LeaseTest.acquire
+
+    def test_shared_supervisor_survives_hook_terminal_close(self):
+        repo = Path(__file__).resolve().parents[1]
+        runtime = self.root / "runtime"
+        (runtime / "shared").mkdir(parents=True)
+        pid_file, ack = self.root / "holder-pid", self.root / "alive"
+        # Only the allocator is substituted. Exercise the real shell launcher,
+        # controlling terminal and Python's explicit SIGHUP handler.
+        (runtime / "shared/job_lease.py").write_text(
+            "import json,os,signal,sys,time\nfrom pathlib import Path\n"
+            "signal.signal(signal.SIGHUP, lambda *_: sys.exit(1))\n"
+            f"signal.signal(signal.SIGUSR1, lambda *_: Path({str(ack)!r}).touch())\n"
+            f"Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+            "Path(sys.argv[sys.argv.index('--ready')+1]).write_text("
+            "json.dumps({'job_lease':'unused'}))\n"
+            "time.sleep(30)\n"
+        )
+        hook = self.root / "pre-command"
+        hook.write_text(
+            (repo / "buildkite/shared-gpu-pre-command")
+            .read_text()
+            .replace("/usr/local/lib/amd-ci", str(runtime))
+        )
+        bootstrap = self.root / "buildkite-agent"
+        bootstrap.write_text(f'#!/bin/bash\nbash "{hook}"\nstatus=$?\nexit "$status"\n')
+        env = dict(
+            os.environ, AMD_CI_NODES="2", AMD_CI_GPU_COUNT="1", BUILDKITE_PLUGINS="[]"
+        )
+        child, terminal = pty.fork()
+        if child == 0:
+            os.execve("/bin/bash", ["bash", str(bootstrap), "bootstrap"], env)
+        holder = None
+        finished = 0
+        try:
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                finished, status = os.waitpid(child, os.WNOHANG)
+                if finished:
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("hook did not return after publishing its grant")
+            self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+            holder = int(pid_file.read_text())
+            try:
+                os.kill(holder, signal.SIGUSR1)
+            except ProcessLookupError:
+                self.fail("supervisor died with the hook terminal")
+            until = time.monotonic() + 2
+            while not ack.exists() and time.monotonic() < until:
+                time.sleep(0.05)
+            self.assertTrue(ack.exists(), "supervisor died with the hook terminal")
+        finally:
+            os.close(terminal)
+            if not holder and pid_file.exists():
+                holder = int(pid_file.read_text())
+            if holder:
+                try:
+                    os.kill(holder, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            if not finished:
+                try:
+                    os.kill(child, signal.SIGTERM)
+                    os.waitpid(child, 0)
+                except (ProcessLookupError, ChildProcessError):
+                    pass
 
     def docker_stub(self):
         log = self.root / "docker.jsonl"
