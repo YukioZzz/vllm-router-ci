@@ -179,6 +179,9 @@ configuration. The lease supervisor allows the same 60 seconds for bootstrap
 shutdown before checking pre-exit's receipt; node holders allow that interval
 before their own deadline. Missing receipts still quarantine claims. Qualify
 cancellation through a real agent/plugin, not just by signalling the supervisor.
+Use `%spawn` in the agent name before increasing `spawn`, so concurrent agents
+have distinct checkout directories under the existing build path. Verify the
+registered names; setting `spawn` alone does not make a fixed name unique.
 Keep the current agent count during installation. After isolation/cancellation
 acceptance, provision at least two concurrent agent slots on this same queue,
 with distinct agent identities and checkout directories; `spawn=1` serializes
