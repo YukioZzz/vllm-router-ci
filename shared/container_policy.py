@@ -28,7 +28,7 @@ def options(grant):
 
 
 def github_request(message):
-    """Validate preparation before waiting for GPUs; return the requested count."""
+    """Validate preparation before waiting for GPUs; return count or None for exclusive."""
     args = message["args"]
     if args.get("services"):
         raise ValueError("service containers are not enabled on shared GPU runners")
@@ -37,13 +37,21 @@ def github_request(message):
     container = args.get("container", args.get("jobContainer"))
     if not isinstance(container, dict) or not container.get("image"):
         raise ValueError("shared GPU runners require a job container")
-    if container.get("createOptions") or container.get("portMappings"):
-        raise ValueError("shared job must not supply Docker options or published ports")
     env = container.get("environmentVariables", {})
-    if env.get("AMD_CI_NODES") != "1":
+    # Old callers and explicit exclusive jobs keep their container options.
+    # A partial declaration must never fall back to whole-host access.
+    exclusive = "AMD_CI_NODES" not in env and "AMD_CI_GPU_COUNT" not in env
+    opts = container.get("createOptions") or ""
+    if exclusive and ("docker.sock" in opts or "amd-ci-lease" in opts):
+        raise ValueError("Docker socket and lease labels are reserved")
+    if not exclusive and (opts or container.get("portMappings")):
+        raise ValueError("shared job must not supply Docker options or published ports")
+    if not exclusive and env.get("AMD_CI_NODES") != "1":
         raise ValueError("Actions shared admission requires resources.nodes=1")
     count = env.get("AMD_CI_GPU_COUNT", "")
-    if not isinstance(count, str) or not re.fullmatch(r"[1-9][0-9]*", count):
+    if not exclusive and (
+        not isinstance(count, str) or not re.fullmatch(r"[1-9][0-9]*", count)
+    ):
         raise ValueError("Actions GPU count must be a positive integer")
     # User mounts can defeat device/socket isolation. Cache provisioning is an
     # operator concern; only the runner's own system mounts are accepted here.
@@ -62,7 +70,7 @@ def github_request(message):
             or str(target) in ("/github/home", "/github/workflow")
         ):
             raise ValueError("unexpected runner system mount")
-    return int(count)
+    return None if exclusive else int(count)
 
 
 def github_input(message, grant):
@@ -75,7 +83,8 @@ def github_input(message, grant):
         raise ValueError(
             "unsupported Actions container command (Docker actions disabled)"
         )
-    if github_request(result) != len(grant["devices"]):
+    expected = None if grant.get("exclusive") else len(grant["devices"])
+    if github_request(result) != expected:
         raise ValueError("job GPU request does not match its lease")
     args = result["args"]
     if "jobContainer" in args:
@@ -86,6 +95,12 @@ def github_input(message, grant):
         for mount in container.get("systemMountVolumes", [])
         if mount["targetVolumePath"] != "/var/run/docker.sock"
     ]
+    if grant.get("exclusive"):
+        previous = container.get("createOptions") or ""
+        container["createOptions"] = (
+            f"{previous} --label=amd-ci-lease={grant['id']}".strip()
+        )
+        return result
     env = container["environmentVariables"]
     for key in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
         env.pop(key, None)

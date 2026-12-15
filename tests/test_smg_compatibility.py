@@ -46,7 +46,7 @@ class SmgCompatibilityTest(unittest.TestCase):
         (path / "bin").mkdir(parents=True)
         listener = path / "bin/Runner.Listener"
         listener.write_text(
-            f'#!/bin/bash\necho "Listener:$* count=$AMD_CI_RUNNER_GPU_COUNT lease=${{AMD_CI_GPU_LEASE:-}}" >> "{self.calls}"\n'
+            f'#!/bin/bash\necho "Listener:$* require=$ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER count=$AMD_CI_RUNNER_GPU_COUNT lease=${{AMD_CI_GPU_LEASE:-}}" >> "{self.calls}"\n'
         )
         listener.chmod(0o755)
         return str(path)
@@ -116,7 +116,9 @@ class SmgCompatibilityTest(unittest.TestCase):
         env_file.write_text("CUSTOM_SETTING=value\n")
         result = self.run_script(script, "1", str(path))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.calls.read_text(), "Listener:run --once count=1 lease=\n")
+        self.assertEqual(
+            self.calls.read_text(), "Listener:run --once require=true count=1 lease=\n"
+        )
         self.assertEqual(env_file.read_text(), "CUSTOM_SETTING=value\n")
 
 

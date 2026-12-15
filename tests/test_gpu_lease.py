@@ -68,6 +68,39 @@ class LeaseTest(unittest.TestCase):
         self.addCleanup(lambda: lease.release(True) if lease.descriptors else None)
         return lease
 
+    def test_actions_exclusive_respects_host_claims_and_all_devices(self):
+        reader = self.acquire(1)
+        self.assertIsNone(self.pool.acquire_exclusive())
+        reader.release(True)
+        retained = self.pool.state / "mlx5_0.claim"
+        retained.write_text("quarantine")
+        with self.assertRaisesRegex(RuntimeError, "retained claims"):
+            self.pool.acquire_exclusive()
+        self.assertEqual(retained.read_text(), "quarantine")
+        retained.unlink()
+        vram = Path(self.config["gpus"][0]["vram_path"])
+        vram.write_text("11")
+        with self.assertRaisesRegex(RuntimeError, "busy GPU memory"):
+            self.pool.acquire_exclusive()
+        vram.write_text("0")
+        writer = self.pool.acquire_exclusive()
+        try:
+            self.assertTrue(writer.grant["exclusive"])
+            self.assertEqual(len(writer.grant["devices"]), 4)
+            self.assertIsNone(self.pool.acquire(1))
+            self.assertIsNone(lock(self.config["host_lock"], fcntl.LOCK_SH))
+        finally:
+            writer.release(True)
+        self.acquire(4)
+
+    def test_mixed_runner_respects_sunday_pd_window(self):
+        sunday = datetime(2026, 12, 13, 7, tzinfo=timezone.utc)
+        self.assertTrue(fits_router_window(sunday, 3600))
+        self.assertFalse(fits_router_window(sunday, 3600, mixed=True))
+        self.assertTrue(
+            fits_router_window(sunday.replace(hour=22, minute=35), 3600, mixed=True)
+        )
+
     def test_two_clients_get_disjoint_gpus_and_legacy_waits(self):
         first, second = self.acquire(1), self.acquire(2)
         self.assertFalse(set(first.grant["devices"]) & set(second.grant["devices"]))
@@ -298,6 +331,13 @@ class LeaseTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(list(self.pool.state.glob("*.claim")))
+
+    def test_exclusive_options_cannot_replace_lease_or_remount_socket(self):
+        for opts in ("--label=amd-ci-lease=x", "-v /var/run/docker.sock:/sock"):
+            container = {"image": "rocm", "createOptions": opts}
+            message = {"command": "prepare_job", "args": {"container": container}}
+            with self.assertRaisesRegex(ValueError, "reserved"):
+                github_input(message, {"exclusive": True})
 
     def test_github_policy_scopes_devices_and_preserves_input(self):
         grant = self.acquire(2).grant

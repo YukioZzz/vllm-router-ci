@@ -43,11 +43,9 @@ an admission rejection before probing a holder that may already have exited.
    retained-claim refusal and final resource drain. Private candidate tests alone
    do not prove deployed hook paths or scheduler registration.
 
-Shared Actions also needs dedicated registered runners with the labels expected
-by its consumer, native container hooks and separate workspaces; installation
-without those registrations is incomplete. Buildkite needs concurrent agents
-on the existing queue to run concurrent jobs. Check these operational entry
-points before declaring that consumers can merge independently.
+Route existing GPU labels only to container listeners running the admission hook.
+Drain old routes first. Host jobs need a distinct exclusive label on the guarded
+lifecycle. Check registrations, workspaces and concurrent Buildkite agents.
 
 Rollback disables shared callers first and drains their work. Keep gate/claim
 protection until all retained claims are resolved. Do not restore an unguarded

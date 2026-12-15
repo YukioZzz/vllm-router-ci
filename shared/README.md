@@ -55,8 +55,8 @@ measurements are outside this change.
 
 Merge host-scope support first. Existing callers keep the same exclusive lock,
 numeric node-count protocol; omitted declarations still reserve both hosts. Shared jobs
-use resource declarations (Buildkite) or dedicated registrations (Actions), so upgrading the code does not opt existing
-jobs into sharing. GPU counts come from callers and the inventory, not test names.
+use resource declarations on both CI systems. Installing the code alone does
+not opt any job into sharing. GPU counts come from callers and the inventory.
 
 Mixed holder versions are not sufficient for shared admission: every exclusive
 entry point must reject shared claims before any shared caller is enabled.
@@ -91,11 +91,10 @@ that state before switching it; an old candidate's receipt is not sufficient.
 
 ## Operator setup
 
-Existing SMG runners are not migration targets. Preserve their registration,
-labels, `.env`, services and job hooks; never run `stage-host-coordination.sh`
-as a shared-GPU deployment step. That command is fresh-host bootstrap only.
-The shared runner entry point rejects the existing SMG root (including symlink
-aliases and subdirectories) and inherited job hooks or hook settings in `.env`.
+Never repurpose the legacy SMG work root or inherit its job hooks. The container
+entry rejects that root, its aliases and subdirectories. Keep the guarded preclaim
+and recovery lifecycle for host jobs. Do not use fresh-host bootstrap on a live
+installation.
 
 Before enabling shared jobs, qualify claim rejection and the admission gate in
 **every** exclusive entry, including deployed SMG preclaim/recovery. This PR
@@ -118,9 +117,8 @@ opt in independently without further patches to the old exclusive entry.
    render-node mappings, sysfs counters and idle baselines; budget CPU/RAM with
    host headroom. The example is not a machine inventory. Use local files and
    one operator-managed group for lock/claim access. Never unlink live locks.
-3. Use separate runner names/workdirs and new registrations. Do not inherit
-   whole-host reset/cleanup hooks, privileged mode or host networking. Existing
-   registrations retain their legacy labels.
+3. Use separate runner names and workdirs. Drain incompatible listeners before
+   moving labels. Never route a shared request to a listener without the hook.
 
 ### Persistent lock files on existing hosts
 
@@ -282,13 +280,20 @@ Use the compatibility rollout stages above, including current-source SMG guards.
 
 ### Actions
 
-Register a dedicated `1-gpu-mi300x-shared` runner (or the configured alternative)
-without legacy labels. Launch through `shared-gpu-runner.sh 1 /absolute/runner`
-from a service with `KillMode=control-group`. The listener and action downloads
-hold no GPUs. `prepare_job` validates the request and acquires before the native
-hook creates the job container; allocation in a workflow step would be too late.
-The registration count must match the job request. The grant is carried in
-Actions hook `state`, not in environment exports between separate hook calls.
+Use the existing container routing labels (`1-gpu-mi300x`, `4-gpu-mi300x`,
+`8-gpu-mi300x`) on hook-enabled stock runners only. Drain and remove overlapping
+legacy routes first. Use `shared-gpu-runner.sh 8 /absolute/runner` on an eight-GPU
+host. The number caps shared requests, not exclusive grants. Use separate work
+roots and a service per concurrent listener. Run once per job with
+`KillMode=control-group` and wait for the supervisor to finish before restarting
+(e.g. `ExitType=cgroup` on supported systemd versions). An idle listener holds no
+GPUs. The grant travels in hook state.
+
+A job without a job container skips `prepare_job`, even if a step runs Docker.
+Route it explicitly to a host-only label (e.g. `mi300x-host-exclusive`) on the
+guarded exclusive lifecycle. Never put that label on the container listener,
+which requires job containers. Requalify registration changes with the lifecycle
+owner before starting any ID-pinned service.
 
 Set `AMD_CI_DOCKER_HOOK` to the built, operator-owned Docker hook from
 [`actions/runner-container-hooks`](https://github.com/actions/runner-container-hooks/tree/d4731a43a2fe1a4d4f7ea24dc515a1a120a065c8),
@@ -302,25 +307,23 @@ gives it a lease-specific internal `RUNNER_NAME` for Docker labels, leaving the
 real runner registration unchanged. The supervisor uses that same label to
 remove owned networks if cancellation interrupts the hook's normal cleanup.
 
-Jobs declare `resources: {nodes: 1, gpus_per_node: N}`; the Actions reusable
-workflow passes `AMD_CI_NODES=1` and `AMD_CI_GPU_COUNT=N` to the container hook.
-The hook rejects other node counts before creating the container. Jobs supply
-an image without Docker options, ports or user mounts. Inventory supplies `/models`. Docker actions and service containers
-are rejected on this lane. Admission waits at most six hours without holding a
-partial allocation; `max_lease_seconds` starts when GPUs are granted. The holder
-does not bound action downloads; retain a workflow job timeout. The holder
-tracks the current `Runner.Worker`, not the idle listener. Successful cleanup or
-stopped, failed preparation supplies the existing completion receipt. After
-Worker exit the supervisor cleans only lease-labelled resources and checks
-VRAM before releasing. Missing completion or failed cleanup quarantines claims.
-The holder log path is printed before waiting. An exclusive waiter holds the
-gate, preventing new shared grants until the exclusive lease ends.
-Dedicated runner admission requires the entire lease plus cleanup to fit outside the existing
-05:00–06:30 UTC Router reservation. Waiting jobs do not reserve GPU capacity;
-a queue-aware dispatcher is outside this change. This is not the deployed
-mixed SMG runner's calendar policy: that lifecycle also applies workload bounds
-and Sunday PD deferral. Do not reuse mixed/PD/benchmark labels on this dedicated
-functional runner or substitute it for the existing preclaim service.
+Admission happens in `prepare_job`, before Docker creates the container.
+
+- Shared requests carry both `AMD_CI_NODES=1` and `AMD_CI_GPU_COUNT=N` in
+  `container.env`. Supply just an image. Inventory provides devices and `/models`.
+- Undeclared jobs and `exclusive: true` omit both fields. They retain trusted
+  legacy Docker options under the whole-host lock. Partial requests fail closed.
+  The writer closes admission while readers drain. Retained claims or busy
+  devices after drain block startup.
+- Do not use service containers, Docker actions or user mount lists. Only run
+  trusted workflows. A label or an environment variable is not a security boundary.
+
+Admission can wait up to six hours within the workflow timeout. Shared leases
+must fit outside 05:00–06:30 UTC. Exclusive leases also avoid Sunday
+07:00–22:35 UTC and budget six hours plus 30 minutes for setup, cleanup and margin.
+The holder tracks the Worker and logs its path before waiting. After Worker exit
+it cleans lease-labelled resources and checks VRAM. Missing completion or failed
+cleanup quarantines claims.
 
 ## Qualification, quarantine and rollback
 
@@ -335,8 +338,9 @@ manifest, exact container label, processes and GPU telemetry. Clean only
 confirmed owned leftovers. Remove only inspected claims/manifests after cleanup.
 Do not clear claims based on an idle memory counter alone.
 
-Rollback sets caller resources to `exclusive: true` (or reverts the declaration)
-first, then drains shared services/registrations.
+For caller rollback, set `exclusive: true` or remove the declaration. Keep the
+container listener running. Drain jobs before rolling back the hook itself.
+
 Keep claim guards until all quarantines are resolved; never delete lock files
 or claims to force a queued job through.
 

@@ -48,8 +48,8 @@ def run(message, node):
                 raise ValueError("job already has a GPU lease")
             count = github_request(message)
             phase = "runner registration"
-            if str(count) != os.environ.get("AMD_CI_RUNNER_GPU_COUNT"):
-                raise ValueError("job GPU count does not match the runner registration")
+            if count is not None and count > int(os.environ["AMD_CI_RUNNER_GPU_COUNT"]):
+                raise ValueError("job GPU count exceeds the runner capacity")
             response = Path(message["responseFile"])
             phase = "Worker ownership"
             owner_pid, owner_start = worker_owner()
@@ -62,8 +62,11 @@ def run(message, node):
                     [
                         sys.executable,
                         str(Path(__file__).with_name("gpu_lease.py")),
-                        "--count",
-                        str(count),
+                        *(
+                            ["--actions-exclusive"]
+                            if count is None
+                            else ["--count", str(count)]
+                        ),
                         "--owner-pid",
                         str(owner_pid),
                         "--owner-start",

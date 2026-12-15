@@ -118,6 +118,26 @@ class Pool:
         # Missing telemetry is not an idle device.
         return 0 <= int(Path(gpu["vram_path"]).read_text()) <= gpu["idle_bytes"]
 
+    def acquire_exclusive(self):
+        """Called with the admission gate held while shared readers drain."""
+        host = lock(self.config["host_lock"], fcntl.LOCK_EX, create=False)
+        if host is None:
+            return None
+        try:
+            if any(self.state.glob("*.claim")):
+                raise RuntimeError("exclusive admission blocked by retained claims")
+            gpus = self.config["gpus"]
+            if not all(self.idle(gpu) for gpu in gpus):
+                raise RuntimeError("exclusive admission blocked by busy GPU memory")
+            lease = Lease(self, gpus, [host])
+            lease.grant["exclusive"] = True
+            lease.publish()
+            host = None  # Lease now owns the descriptor.
+            return lease
+        finally:
+            if host is not None:
+                os.close(host)
+
     def acquire(self, count):
         if type(count) is not int or not 1 <= count <= len(self.config["gpus"]):
             raise ValueError("GPU count is outside the configured inventory")
@@ -255,13 +275,21 @@ def cleanup_resources(lease):
             )
 
 
-def fits_router_window(now, seconds):
+def fits_router_window(now, seconds, *, mixed=False):
     """SMG's complete allocation must fit outside the daily Router reservation."""
     end = now + timedelta(seconds=seconds)
     day = now.replace(hour=0, minute=0, second=0, microsecond=0)
     while day <= end:
         if now < day + timedelta(hours=6, minutes=30) and end > day + timedelta(
             hours=5
+        ):
+            return False
+        # Same Sunday PD deferral as the mixed SMG preclaim.
+        if (
+            mixed
+            and day.weekday() == 6
+            and now < day + timedelta(hours=22, minutes=35)
+            and end > day + timedelta(hours=7)
         ):
             return False
         day += timedelta(days=1)
@@ -308,18 +336,37 @@ def supervise(
     if buildkite_job_id and not re.fullmatch(r"[0-9a-fA-F-]{36}", buildkite_job_id):
         raise ValueError("invalid Buildkite job ID")
     deadline = time.monotonic() + wait_seconds
-    lease = None
-    while alive() and time.monotonic() < deadline:
-        if avoid_window and not fits_router_window(
-            datetime.now(timezone.utc),
-            pool.config["max_lease_seconds"] + pool.config["drain_seconds"] + 90,
-        ):
-            time.sleep(1)
-            continue
-        lease = pool.acquire(count)
-        if lease:
-            break
-        time.sleep(0.2)
+    # Legacy SMG jobs can run for six hours. Preserve the mixed schedule's
+    # 15 min preparation + 10 min cleanup + 5 min margin around that budget.
+    exclusive = count is None
+    duration = 6 * 3600 + 900 if exclusive else pool.config["max_lease_seconds"]
+    envelope = duration + (900 if exclusive else pool.config["drain_seconds"] + 90)
+    lease = gate = None
+    try:
+        while alive() and time.monotonic() < deadline:
+            if avoid_window and not fits_router_window(
+                datetime.now(timezone.utc), envelope, mixed=exclusive
+            ):
+                if gate is not None:
+                    os.close(gate)
+                    gate = None
+                time.sleep(1)
+                continue
+            if exclusive:
+                if gate is None:
+                    gate = lock(
+                        pool.config["host_lock"] + ".gate", fcntl.LOCK_EX, create=False
+                    )
+                if gate is not None:
+                    lease = pool.acquire_exclusive()
+            else:
+                lease = pool.acquire(count)
+            if lease:
+                break
+            time.sleep(0.2)
+    finally:
+        if gate is not None:
+            os.close(gate)
     if lease is None:
         return 130 if stopping else 75
     child = None
@@ -335,7 +382,7 @@ def supervise(
         env = dict(os.environ, AMD_CI_GPU_LEASE=str(lease.path))
         if command:
             child = subprocess.Popen(command, env=env, start_new_session=True)
-        deadline = time.monotonic() + pool.config["max_lease_seconds"]
+        deadline = time.monotonic() + duration
         while alive() and time.monotonic() < deadline:
             if child and child.poll() is not None:
                 rc = child.returncode
@@ -374,7 +421,9 @@ def supervise(
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="/etc/amd-ci/gpu-pool.json")
-    parser.add_argument("--count", type=int, required=True)
+    request = parser.add_mutually_exclusive_group(required=True)
+    request.add_argument("--count", type=int)
+    request.add_argument("--actions-exclusive", action="store_true")
     parser.add_argument("--wait-seconds", type=int, default=21600)
     parser.add_argument("--owner-pid", type=int)
     parser.add_argument("--owner-start")
@@ -388,6 +437,10 @@ def main():
         parser.error("provide a command OR an owner PID; wait must be 1..21600 seconds")
     if args.owner_pid and (not args.owner_start or not args.ready):
         parser.error("owner mode requires --owner-start and --ready")
+    if args.actions_exclusive and not (
+        args.owner_pid and args.avoid_router_window and not args.buildkite_job_id
+    ):
+        parser.error("exclusive Actions requires a calendar-bound Worker")
     config_path = Path(args.config)
     if config_path.stat().st_uid != 0 or config_path.stat().st_mode & 0o022:
         parser.error("inventory must be root-owned and not group/world writable")

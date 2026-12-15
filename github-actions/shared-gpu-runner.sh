@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dedicated shared runner service entry point; never run as a workflow step.
+# Container runner service entry point; never run as a workflow step.
 set -Eeuo pipefail
 [[ $# == 2 && $1 =~ ^[1-9][0-9]*$ ]] || {
   echo 'usage: shared-gpu-runner.sh GPU_COUNT ABSOLUTE_RUNNER_ROOT' >&2
@@ -25,7 +25,7 @@ if [[ -n ${ACTIONS_RUNNER_HOOK_JOB_STARTED:-} || -n ${ACTIONS_RUNNER_HOOK_JOB_CO
 fi
 : "${AMD_CI_DOCKER_HOOK:?pin and install the official Actions Docker hook first}"
 [[ -f ${AMD_CI_DOCKER_HOOK} ]]
-# Every registration needs a unique name, work root and count-specific label.
+# The first argument caps shared allocations. Undeclared containers are exclusive.
 # No existing SMG mixed runner registration is reused or modified.
 export ACTIONS_RUNNER_CONTAINER_HOOKS=/usr/local/lib/amd-ci/github-actions/gpu-container-hook.js
 export ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true

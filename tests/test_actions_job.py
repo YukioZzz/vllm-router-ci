@@ -83,6 +83,10 @@ messages=[{'command':'prepare_job','responseFile':str(response),'args':{'contain
   {'command':'run_script_step','args':{'entryPoint':'bash','entryPointArgs':['-c','true'],
     'workingDirectory':'/__w','environmentVariables':{}}},
   {'command':'cleanup_job','args':{}}]
+if os.environ.get('LEGACY'):
+    c=messages[0]['args']['container']
+    c['environmentVariables']={'HOME':'/github/home'}
+    c['createOptions']='--device=/dev/kfd --device=/dev/dri --ipc=host'
 rc=0
 for m in messages:
     if rc and m['command'] != 'cleanup_job': continue
@@ -166,6 +170,46 @@ sys.exit(rc)
         state = json.loads((self.root / "response.json").read_text())["state"]
         self.assertEqual(state["container"], "owned-container")
         self.assertIn("amdCiGpuLease", state)
+
+    def test_same_runner_accepts_smaller_shared_count_or_legacy_exclusion(self):
+        self.env["AMD_CI_RUNNER_GPU_COUNT"] = "4"
+        self.finish(self.launch())
+        for legacy in (False, True):
+            self.log.unlink(missing_ok=True)
+            if legacy:
+                self.env["LEGACY"] = "yes"
+            else:
+                self.env["REQUEST_COUNT"] = "2"
+            self.finish(self.launch())
+            commands = [json.loads(line) for line in self.log.read_text().splitlines()]
+            create = next(args for args in commands if args[0] == "create")
+            self.assertEqual("--ipc=host" in create, legacy)
+            self.assertEqual("--device=/dev/dri" in create, legacy)
+            self.assertEqual(
+                sum(k.startswith("--device=/dev/dri/render") for k in create),
+                0 if legacy else 2,
+            )
+            self.assertTrue(any(k.startswith("--label=amd-ci-lease=") for k in create))
+
+    def test_legacy_waiter_drains_readers_and_reopens_gate_on_cancel(self):
+        self.env["LEGACY"] = "yes"
+        other = self.acquire(1)
+        worker = self.launch()
+
+        def gated():
+            lease = self.pool.acquire(1)
+            if lease:
+                lease.release(True)
+            return lease is None
+
+        self.wait_for(gated)
+        self.assertFalse(self.log.exists())
+        worker.terminate()
+        worker.communicate(timeout=10)
+        self.assertNotEqual(worker.returncode, 0)
+        self.wait_for(lambda: not gated())
+        self.assertEqual(fixtures.load_grant(other.path)["id"], other.token)
+        self.assertFalse(self.log.exists())
 
     def test_invalid_request_never_starts_admission(self):
         self.env["REQUEST_COUNT"] = "2"
