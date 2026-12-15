@@ -47,7 +47,7 @@ def run(message, node):
             if lease_path:
                 raise ValueError("job already has a GPU lease")
             count = github_request(message)
-            phase = "runner registration"
+            phase = "runner capacity"
             if count is not None and count > int(os.environ["AMD_CI_RUNNER_GPU_COUNT"]):
                 raise ValueError("job GPU count exceeds the runner capacity")
             response = Path(message["responseFile"])

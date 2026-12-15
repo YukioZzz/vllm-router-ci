@@ -43,7 +43,8 @@ an admission rejection before probing a holder that may already have exited.
    retained-claim refusal and final resource drain. Private candidate tests alone
    do not prove deployed hook paths or scheduler registration.
 
-Route existing GPU labels only to container listeners running the admission hook.
+Route `mi300x` and [migration aliases](../../shared/README.md#actions) only to
+container listeners running the admission hook.
 Drain old routes first. Host jobs need a distinct exclusive label on the guarded
 lifecycle. Check registrations, workspaces and concurrent Buildkite agents.
 

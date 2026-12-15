@@ -280,10 +280,21 @@ Use the compatibility rollout stages above, including current-source SMG guards.
 
 ### Actions
 
-Use the existing container routing labels (`1-gpu-mi300x`, `4-gpu-mi300x`,
-`8-gpu-mi300x`) on hook-enabled stock runners only. Drain and remove overlapping
-legacy routes first. Use `shared-gpu-runner.sh 8 /absolute/runner` on an eight-GPU
-host. The number caps shared requests, not exclusive grants. Use separate work
+Route SMG container jobs to `mi300x` on hook-enabled stock runners. The label
+selects a pool, never a GPU count. Before switching workflows:
+
+1. Drain incompatible listeners and remove overlapping routes. Verify that every
+   eligible host can run the largest exclusive job in the pool.
+2. Register the container listeners with `mi300x` and the previous labels
+   (`1-gpu-mi300x`, `4-gpu-mi300x`, `8-gpu-mi300x` or configured overrides).
+   Aliases must reach the same guarded listeners. Keep them for queued jobs,
+   older refs and rollback. Never move labels to an unguarded listener.
+3. Check both routes with a canary. An old undeclared job must obtain the host
+   lock. A declared job must see exactly its requested devices. Only retire
+   aliases after old callers and overrides are gone.
+
+Use `shared-gpu-runner.sh 8 /absolute/runner` on an eight-GPU host. The number
+caps shared requests, not exclusive grants. Use separate work
 roots and a service per concurrent listener. Run once per job with
 `KillMode=control-group` and wait for the supervisor to finish before restarting
 (e.g. `ExitType=cgroup` on supported systemd versions). An idle listener holds no

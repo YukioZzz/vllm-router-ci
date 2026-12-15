@@ -2,7 +2,7 @@
 # Container runner service entry point; never run as a workflow step.
 set -Eeuo pipefail
 [[ $# == 2 && $1 =~ ^[1-9][0-9]*$ ]] || {
-  echo 'usage: shared-gpu-runner.sh GPU_COUNT ABSOLUTE_RUNNER_ROOT' >&2
+  echo 'usage: shared-gpu-runner.sh MAX_SHARED_GPUS ABSOLUTE_RUNNER_ROOT' >&2
   exit 2
 }
 [[ $2 == /* && -x $2/bin/Runner.Listener ]]

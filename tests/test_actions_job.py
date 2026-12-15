@@ -171,7 +171,7 @@ sys.exit(rc)
         self.assertEqual(state["container"], "owned-container")
         self.assertIn("amdCiGpuLease", state)
 
-    def test_same_runner_accepts_smaller_shared_count_or_legacy_exclusion(self):
+    def test_pool_runner_uses_requested_count_or_legacy_exclusion(self):
         self.env["AMD_CI_RUNNER_GPU_COUNT"] = "4"
         self.finish(self.launch())
         for legacy in (False, True):
@@ -179,7 +179,7 @@ sys.exit(rc)
             if legacy:
                 self.env["LEGACY"] = "yes"
             else:
-                self.env["REQUEST_COUNT"] = "2"
+                self.env["REQUEST_COUNT"] = "3"
             self.finish(self.launch())
             commands = [json.loads(line) for line in self.log.read_text().splitlines()]
             create = next(args for args in commands if args[0] == "create")
@@ -187,7 +187,7 @@ sys.exit(rc)
             self.assertEqual("--device=/dev/dri" in create, legacy)
             self.assertEqual(
                 sum(k.startswith("--device=/dev/dri/render") for k in create),
-                0 if legacy else 2,
+                0 if legacy else 3,
             )
             self.assertTrue(any(k.startswith("--label=amd-ci-lease=") for k in create))
 
