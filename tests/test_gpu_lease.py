@@ -348,6 +348,24 @@ class LeaseTest(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "resources.nodes=1"),
             ):
                 github_input(bad, grant)
+        bad = copy.deepcopy(message)
+        bad["args"]["container"] = bad["args"]["jobContainer"]
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            github_input(bad, grant)
+        for source, target in (
+            ("/var/run/docker.sock", "/__w/socket"),
+            ("/other", "/var/run/docker.sock"),
+            ("/other", "/__t/../dev"),
+        ):
+            bad = copy.deepcopy(message)
+            bad["args"]["jobContainer"]["systemMountVolumes"] = [
+                {"sourceVolumePath": source, "targetVolumePath": target}
+            ]
+            with (
+                self.subTest(target=target),
+                self.assertRaisesRegex(ValueError, "mount"),
+            ):
+                github_input(bad, grant)
         message["args"]["services"] = [{"image": "redis"}]
         with self.assertRaises(ValueError):
             github_input(message, grant)

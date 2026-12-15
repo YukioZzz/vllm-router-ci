@@ -55,6 +55,8 @@ const m = JSON.parse(fs.readFileSync(0, 'utf8'));
 if (!process.env.RUNNER_TRACKING_ID) process.exit(10);
 fs.appendFileSync(process.env.PHASES, m.command + '\\n');
 if (m.command === 'prepare_job') {
+  const mounts = m.args.container.systemMountVolumes;
+  if (mounts.length !== 1 || mounts[0].targetVolumePath !== '/__t') process.exit(11);
   spawnSync('docker', ['create', ...m.args.container.createOptions.split(' ')]);
   if (process.env.MODE === 'start-failure') process.exit(7);
   if (process.env.MODE === 'cancel-start') {setInterval(() => {}, 1000);}
@@ -73,8 +75,10 @@ signal.signal(signal.SIGTERM,cancel)
 root=Path(sys.argv[1]); response=root/'response.json'
 response.touch()  # Runner creates the response file before invoking the hook.
 state={}
-messages=[{'command':'prepare_job','responseFile':str(response),'args':{'jobContainer':{
-  'image':'test-image','workingDirectory':'/__w','systemMountVolumes':[],
+messages=[{'command':'prepare_job','responseFile':str(response),'args':{'container':{
+  'image':'test-image','workingDirectory':'/__w','systemMountVolumes':[
+    {'sourceVolumePath':'/var/run/docker.sock','targetVolumePath':'/var/run/docker.sock'},
+    {'sourceVolumePath':'/runner/_work/_tool','targetVolumePath':'/__t'}],
   'environmentVariables':{'AMD_CI_NODES':'1','AMD_CI_GPU_COUNT':os.environ.get('REQUEST_COUNT','1')}}}},
   {'command':'run_script_step','args':{'entryPoint':'bash','entryPointArgs':['-c','true'],
     'workingDirectory':'/__w','environmentVariables':{}}},
@@ -234,6 +238,8 @@ sys.exit(rc)
         create = next(args for args in commands if args[0] == "create")
         self.assertIn("--device=/dev/dri/renderD128", create)
         self.assertNotIn("--privileged", create)
+        self.assertNotIn("docker.sock", " ".join(create))
+        self.assertIn("/runner/_work/_tool:/__t", " ".join(create))
         self.assertTrue(any(args[:2] == ["exec", "-i"] for args in commands))
 
 

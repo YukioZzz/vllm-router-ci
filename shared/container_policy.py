@@ -32,7 +32,9 @@ def github_request(message):
     args = message["args"]
     if args.get("services"):
         raise ValueError("service containers are not enabled on shared GPU runners")
-    container = args.get("jobContainer")
+    if "container" in args and "jobContainer" in args:
+        raise ValueError("ambiguous Actions job container")
+    container = args.get("container", args.get("jobContainer"))
     if not isinstance(container, dict) or not container.get("image"):
         raise ValueError("shared GPU runners require a job container")
     if container.get("createOptions") or container.get("portMappings"):
@@ -49,8 +51,14 @@ def github_request(message):
         raise ValueError("shared job must not supply host mounts")
     for mount in container.get("systemMountVolumes", []):
         target = Path(mount["targetVolumePath"])
+        source = mount["sourceVolumePath"]
+        if source == mount["targetVolumePath"] == "/var/run/docker.sock":
+            # Linux Runner adds this system mount. Never pass it to Docker.
+            continue
+        if "docker.sock" in source or ".." in target.parts or not target.is_absolute():
+            raise ValueError("unexpected runner system mount")
         if not (
-            target.parts[1:2] in [("__w",), ("__e",)]
+            target.parts[1:2] in [("__w",), ("__e",), ("__t",)]
             or str(target) in ("/github/home", "/github/workflow")
         ):
             raise ValueError("unexpected runner system mount")
@@ -69,8 +77,15 @@ def github_input(message, grant):
         )
     if github_request(result) != len(grant["devices"]):
         raise ValueError("job GPU request does not match its lease")
-    # The pinned official Docker hook calls the runner's jobContainer `container`.
-    container = result["args"]["container"] = result["args"].pop("jobContainer")
+    args = result["args"]
+    if "jobContainer" in args:
+        args["container"] = args.pop("jobContainer")
+    container = args["container"]
+    container["systemMountVolumes"] = [
+        mount
+        for mount in container.get("systemMountVolumes", [])
+        if mount["targetVolumePath"] != "/var/run/docker.sock"
+    ]
     env = container["environmentVariables"]
     for key in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
         env.pop(key, None)

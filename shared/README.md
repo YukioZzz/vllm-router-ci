@@ -293,8 +293,10 @@ Actions hook `state`, not in environment exports between separate hook calls.
 Set `AMD_CI_DOCKER_HOOK` to the built, operator-owned Docker hook from
 [`actions/runner-container-hooks`](https://github.com/actions/runner-container-hooks/tree/d4731a43a2fe1a4d4f7ea24dc515a1a120a065c8),
 commit `d4731a43a2fe1a4d4f7ea24dc515a1a120a065c8`. Build hooklib then docker using
-their lockfiles. The adapter translates the runner's `jobContainer` field to
-the delegate's `container` field and supplies options from the grant. The
+their lockfiles. Runner 2.338.2 sends `args.container`. Put the node and GPU
+counts in `container.env` so they reach `prepare_job` before the first step.
+The adapter also accepts `jobContainer`, removes the Linux runner's default
+Docker socket mount and supplies options from the grant. The
 delegate retains container/network creation, execution and cleanup. The adapter
 gives it a lease-specific internal `RUNNER_NAME` for Docker labels, leaving the
 real runner registration unchanged. The supervisor uses that same label to
