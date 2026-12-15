@@ -1,5 +1,6 @@
 """Real hook subprocesses and flock, with temporary inventory and stub Docker."""
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -43,8 +44,27 @@ class ActionsJobTest(unittest.TestCase):
         )
         self.log, self.env = clients.ContainerClientsTest.docker_stub(self)
         docker = self.root / "docker"
+        self.guard = self.runtime / "github-actions/bin/docker"
+        source = self.guard.read_text()
+        self.assertIn("exec /usr/bin/docker", source)
+        self.guard.write_text(source.replace("/usr/bin/docker", str(docker)))
         docker.write_text(
-            docker.read_text() + "if sys.argv[1]=='ps': print('owned-container')\n"
+            docker.read_text()
+            + """if sys.argv[1:3] == ['network', 'prune']:
+    import fcntl, os
+    from pathlib import Path
+    # An independent open must contend with the wrapper until Docker exits.
+    fd = os.open(Path(__file__).parent / 'runtime/github-actions/bin/docker', os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        pass
+    else:
+        sys.exit(12)
+    if os.environ.get('FAIL_PRUNE'):
+        sys.exit(9)
+"""
+            + "if sys.argv[1]=='ps': print('owned-container')\n"
             "if sys.argv[1]=='rm' and __import__('os').environ.get('FAIL_CLEANUP'): sys.exit(9)\n"
         )
         delegate = self.root / "delegate.js"
@@ -62,7 +82,11 @@ if (m.command === 'prepare_job') {
   if (process.env.MODE === 'cancel-start') {setInterval(() => {}, 1000);}
   else fs.writeFileSync(m.responseFile, JSON.stringify({state:{container:'owned-container'},isAlpine:false}));
 } else if (m.state.container !== 'owned-container') process.exit(8);
-else if (m.command === 'cleanup_job' && process.env.MODE === 'cleanup-hook-failure') process.exit(9);
+if (m.command === 'prepare_job' || m.command === 'cleanup_job') {
+  if (m.command === 'cleanup_job' && process.env.MODE === 'cleanup-hook-failure') process.env.FAIL_PRUNE = '1';
+  const result = spawnSync('docker', ['network', 'prune', '--force', '--filter', 'label=' + process.env.RUNNER_NAME]);
+  if (result.status !== 0) process.exit(result.status ?? 1);
+}
 """)
         self.worker = self.root / "Runner.Worker"
         self.worker.write_text("""
@@ -171,6 +195,36 @@ sys.exit(rc)
         self.assertEqual(state["container"], "owned-container")
         self.assertIn("amdCiGpuLease", state)
 
+        prunes = [
+            args
+            for args in map(json.loads, self.log.read_text().splitlines())
+            if args[:2] == ["network", "prune"]
+        ]
+        label = Path(state["amdCiGpuLease"]).stem
+        self.assertEqual(
+            prunes,
+            [["network", "prune", "--force", "--filter", f"label=amd-ci-lease-{label}"]]
+            * 2,
+        )
+
+    def test_missing_prune_guard_fails_before_admission(self):
+        self.guard.chmod(0o644)
+        self.finish(self.launch(), expected=1)
+        self.assertFalse(list(self.root.glob("amd-ci-actions-*")))
+        self.assertFalse(self.log.exists())
+
+    def test_cancel_while_another_runner_is_pruning(self):
+        with self.guard.open() as guard:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+            worker = self.launch()
+            # The stub creates a container before attempting the contested prune.
+            response = self.root / "response.json"
+            self.wait_for(lambda: response.exists() and response.stat().st_size)
+            worker.terminate()
+            self.finish(worker, expected=1)
+            self.assertNotIn('"prune"', self.log.read_text())
+        self.finish(self.launch())
+
     def test_pool_runner_uses_requested_count_or_legacy_exclusion(self):
         self.env["AMD_CI_RUNNER_GPU_COUNT"] = "4"
         self.finish(self.launch())
@@ -267,7 +321,7 @@ sys.exit(rc)
         lease = self.acquire(3)
         self.assertNotIn("/dev/dri/renderD128", lease.grant["devices"])
 
-    def test_failed_cleanup_hook_does_not_publish_completion(self):
+    def test_failed_cleanup_prune_does_not_publish_completion(self):
         self.env["MODE"] = "cleanup-hook-failure"
         self.finish(self.launch(), expected=9, quarantined=True)
 

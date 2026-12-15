@@ -37,6 +37,13 @@ def run(message, node):
     state = dict(message.get("state") or {})
     lease_path = state.pop(STATE_KEY, None)
     message = dict(message, state=state)
+    path = os.environ["PATH"]
+    if command == "prepare_job" or (command == "cleanup_job" and lease_path):
+        guard = Path(__file__).resolve().parents[1] / "github-actions/bin/docker"
+        if not guard.is_file() or not os.access(guard, os.X_OK):
+            print(f"Missing executable Actions Docker guard: {guard}", file=sys.stderr)
+            return 1
+        path = f"{guard.parent}{os.pathsep}{path}"
     holder = None
     native = None
     ready = None
@@ -107,7 +114,7 @@ def run(message, node):
             [node, delegate],
             stdin=subprocess.PIPE,
             start_new_session=True,
-            env=dict(os.environ, RUNNER_NAME=f"amd-ci-lease-{grant['id']}"),
+            env=dict(os.environ, PATH=path, RUNNER_NAME=f"amd-ci-lease-{grant['id']}"),
         )
         native.communicate(json.dumps(payload).encode())
         terminate_group(native)

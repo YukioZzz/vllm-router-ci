@@ -1,0 +1,13 @@
+#!/bin/bash
+set -eu
+
+# Docker rejects overlapping network prunes even with disjoint label filters.
+# All listeners on this host share this read-only executable.
+if [[ ${1:-} == network && ${2:-} == prune ]]; then
+  exec 9<"$0"
+  /usr/bin/flock -w 60 9 || {
+    echo "Failed to acquire the Actions Docker network prune lock" >&2
+    exit 1
+  }
+fi
+exec /usr/bin/docker "$@"

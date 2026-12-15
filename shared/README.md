@@ -318,6 +318,15 @@ gives it a lease-specific internal `RUNNER_NAME` for Docker labels, leaving the
 real runner registration unchanged. The supervisor uses that same label to
 remove owned networks if cancellation interrupts the hook's normal cleanup.
 
+The native Docker hook prunes networks during both preparation and cleanup.
+Docker rejects concurrent prunes even with different lease labels. Install
+`github-actions/bin/docker` executable alongside the hook. Only the delegate
+uses this wrapper, which passes arguments through to `/usr/bin/docker`. All
+listeners on a host must use the same installed copy. The wrapper locks its
+own inode for prune only (up to 60 seconds to acquire). Image pulls and job
+steps stay concurrent. Drain listeners before switching releases or removing
+a temporary service PATH override.
+
 Admission happens in `prepare_job`, before Docker creates the container.
 
 - Shared requests carry both `AMD_CI_NODES=1` and `AMD_CI_GPU_COUNT=N` in
